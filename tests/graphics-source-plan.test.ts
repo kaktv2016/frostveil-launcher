@@ -27,3 +27,9 @@ test('container repair recipe 1.0.14 retains exact hash authentication',()=>{
  assert.equal(decodeGraphicsSourcePlan(bytes,identity).version,'1.0.14');
  assert.throws(()=>decodeGraphicsSourcePlan(Buffer.from(bytes.toString().replace('1.0.14','1.0.15')),identity),/hash/i);
 });
+
+test('SkyMP runtime assets recipe 1.0.21 retains exact hash authentication',()=>{
+ const bytes=Buffer.from(JSON.stringify({version:'1.0.21',files:[]})),identity={size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+ assert.equal(decodeGraphicsSourcePlan(bytes,identity).version,'1.0.21');
+ assert.throws(()=>decodeGraphicsSourcePlan(Buffer.from(bytes.toString().replace('1.0.21','1.0.20')),identity),/hash/i);
+});

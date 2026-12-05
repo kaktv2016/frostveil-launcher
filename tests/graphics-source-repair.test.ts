@@ -291,3 +291,23 @@ test('interrupted 1.0.9 client bootstrap recovers using the pinned previous clie
   await assert.rejects(repairGraphicsSources(f.game,f.storage,async()=>false,unsafe,options([f.sources])),/previous|identity|target/i);
  }finally{await fs.rm(f.root,{recursive:true,force:true});}
 });
+
+test('recipe 1.0.21 authorizes only the 4 reviewed SkyMP runtime fonts and Papyrus scripts',async()=>{
+ const f=await fixture();try{
+  const runtimePaths=[
+   'Data/Platform/Fonts/DIN-Pro-bold.spritefont',
+   'Data/Platform/Fonts/Tavern.spritefont',
+   'Data/Scripts/TESModPlatform.pex',
+   'Data/Scripts/MpClientPlugin.pex',
+  ];
+  const plan:GraphicsSourcePlan={version:'1.0.21',files:runtimePaths.map(p=>({...f.plan.files[0]!,path:p}))};
+  assert.equal((await repairGraphicsSources(f.game,f.storage,async()=>false,plan,options([f.sources]))).changed,4);
+  for(const p of runtimePaths)assert.deepEqual(await fs.readFile(path.join(f.game,...p.split('/'))),f.good);
+  assert.equal((await repairGraphicsSources(f.game,f.storage,async()=>false,plan,options([f.sources]))).changed,0);
+  // Arbitrary unreviewed spritefonts or Papyrus scripts must still be refused.
+  for(const unreviewed of ['Data/Platform/Fonts/Evil.spritefont','Data/Scripts/ArbitraryMod.pex']){
+   const bad:GraphicsSourcePlan={version:'1.0.21',files:[{...f.plan.files[0]!,path:unreviewed}]};
+   await assert.rejects(repairGraphicsSources(f.game,f.storage,async()=>false,bad,options([f.sources])),/Unsupported graphics repair target/);
+  }
+ }finally{await fs.rm(f.root,{recursive:true,force:true});}
+});

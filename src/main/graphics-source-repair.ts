@@ -69,7 +69,7 @@ export async function repairGraphicsSources(game:string,storage:string,running:(
  const stopped=async()=>{if(await running())throw Error('Skyrim/SKSE is running; close it before graphics repair');};
  const atomic=async(relative:string,data:Buffer,expected:Observation,restoring=false)=>{const target=path.join(game,...relativePath(relative).split('/'));checkExistingAncestors(target);await safeDirectory(path.dirname(target));const tmp=target+'.frostveil-'+randomUUID();try{await fs.writeFile(tmp,data,{flag:'wx'});await stopped();if(!equal(await observe(game,relative),expected))throw Error('Graphics file changed before atomic replacement');checkExistingAncestors(target);if(!restoring)options.signal?.throwIfAborted();await fs.rename(tmp,target);}finally{await fs.unlink(tmp).catch(()=>{});}};
  const rollback=async(journal:Journal)=>{
-  const versions=['1.0.7','1.0.8','1.0.9','1.0.10','1.0.11','1.0.12','1.0.13','1.0.14','1.0.15'];
+  const versions=['1.0.7','1.0.8','1.0.9','1.0.10','1.0.11','1.0.12','1.0.13','1.0.14','1.0.15','1.0.16','1.0.17','1.0.18','1.0.19','1.0.20','1.0.21'];
   const compatible=journal.version===plan.version||(versions.indexOf(journal.version)>=0&&versions.indexOf(plan.version)>=versions.indexOf(journal.version));
   if(journal.game!==path.resolve(game)||!compatible||!/^[a-f0-9-]{36}$/.test(journal.id)||!Array.isArray(journal.files))throw Error('Graphics recovery identity mismatch');
   const tx=path.join(base,journal.id),byName=new Map(plan.files.map(f=>[f.path.toLowerCase(),f]));
