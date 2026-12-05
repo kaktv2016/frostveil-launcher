@@ -1,4 +1,5 @@
 import {RuntimePreparation} from './runtime/service';
+import {assertMainPlayListening,readMainPlayScanProfile} from './runtime/main-play';
 import {repairClientForPlay,clientRequirementForScan,nativeRequirementForScan} from './client-repair';
 import {repairGraphicsSources} from './graphics-source-repair';
 import {sourceVerifiesLegacyTarget} from './navigation-repair-targets';
@@ -44,7 +45,12 @@ async function start(){
  let settings:Settings={directory:fixture?path.join(fixture,'game'):'',channel:'stable'};
  try{settings=validateSettings(JSON.parse(await fs.readFile(settingsPath,'utf8')));}catch{/* first start or invalid local settings: safe defaults */}
  const state:Dashboard={version:app.getVersion(),settings,scan:null,backup:null,updates:updateState(settings.channel),server:'NOT TESTED',events:[]};
- const runtimePreparation=new RuntimePreparation(storage,path.join(__dirname,'../assets/runtime-1170.json'),path.join(app.getPath('documents'),'My Games','Skyrim Special Edition'));state.runtimePreparation=runtimePreparation.snapshot();
+ const mainPlay=!smoke&&process.argv.includes('--main-play-7777')?{
+  candidateRoot:path.join(path.dirname(storage),'FrostveilWorkflow','private-candidates','launcher-v2-p0'),
+  skyMpRoot:path.join(app.getPath('home'),'OneDrive','Desktop','skyrim-rp','skymp'),
+  launcherVersion:app.getVersion(),
+ }:undefined;
+ const runtimePreparation=new RuntimePreparation(storage,path.join(__dirname,'../assets/runtime-1170.json'),path.join(app.getPath('documents'),'My Games','Skyrim Special Edition'),mainPlay);state.runtimePreparation=runtimePreparation.snapshot();
  const downloads=new ProductionDownloads(storage,app.getVersion(),undefined,undefined,fixture?async()=>false:gameRunning);state.productionDownloads=downloads.snapshot();
  const graphicsPack=new GraphicsPackService(storage);state.graphicsPack=graphicsPack.snapshot();
  const writeLocal=async(file:string,data:unknown)=>{try{await noLinks(file);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}await fs.writeFile(file,JSON.stringify(data,null,2));};
@@ -76,10 +82,15 @@ async function start(){
  };
  let busy=false;
  const scan=async(skipPackChecks=false)=>{
-  if(!settings.directory){const choices=await discoverSteam(await steamRoots());settings.directory=choices[0]??'';}
-  if(settings.directory&&!profile.files.length&&!fixture&&!(process.argv.includes('--launcher-update-test')&&process.env.FROSTVEIL_DISPOSABLE_UPDATE_TEST==='1')){try{profile=await downloads.baselineProfile();}catch(error){await log('Signed public baseline unavailable: '+(error instanceof Error?error.message:'Unknown error'));}}
-  if(!fixture)profile={...profile,files:await Promise.all(profile.files.map(async f=>nativeRequirementForScan(await clientRequirementForScan(f,settings.directory),settings.directory)))};
-  state.scan=settings.directory?await scanInstallation(settings.directory,profile,version):null;
+  if(!settings.directory&&!mainPlay){const choices=await discoverSteam(await steamRoots());settings.directory=choices[0]??'';}
+  if(mainPlay){
+   try{profile=await readMainPlayScanProfile(mainPlay);}catch(error){profile={...profile,files:[]};await log('Signed main Play profile unavailable: '+(error instanceof Error?error.message:'Unknown error'));}
+   skipPackChecks=true;
+  }else{
+   if(settings.directory&&!profile.files.length&&!fixture&&!(process.argv.includes('--launcher-update-test')&&process.env.FROSTVEIL_DISPOSABLE_UPDATE_TEST==='1')){try{profile=await downloads.baselineProfile();}catch(error){await log('Signed public baseline unavailable: '+(error instanceof Error?error.message:'Unknown error'));}}
+   if(!fixture)profile={...profile,files:await Promise.all(profile.files.map(async f=>nativeRequirementForScan(await clientRequirementForScan(f,settings.directory),settings.directory)))};
+  }
+  state.scan=settings.directory?await scanInstallation(settings.directory,profile,version,runtimePreparation.scanHasher()):null;
   if(!settings.directory)await log('No Steam installation detected; select a game folder');else await log(state.scan?.ready?'Installation matches local baseline; server connection NOT TESTED':'Installation incompatible/unverified — Play blocked');
   if(!skipPackChecks&&settings.directory&&!fixture&&!smoke&&!(process.argv.includes('--launcher-update-test')&&process.env.FROSTVEIL_DISPOSABLE_UPDATE_TEST==='1')){const orderDir=path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');try{await downloads.inspectInstallation(settings.directory,orderDir);}catch(error){downloads.setInstalled(false);await log('Server pack check unavailable: '+(error instanceof Error?error.message:'Unknown error'));}}
   if(!skipPackChecks&&settings.directory&&!fixture&&!smoke&&!(process.argv.includes('--launcher-update-test')&&process.env.FROSTVEIL_DISPOSABLE_UPDATE_TEST==='1')){try{await graphicsPack.inspect(settings.directory);}catch(error){await log('Graphics pack check unavailable: '+(error instanceof Error?error.message:'Unknown error'));}}
@@ -93,12 +104,16 @@ async function start(){
    const response=await net.fetch(pathToFileURL(file).href);const headers=new Headers(response.headers);headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'");return new Response(response.body,{status:response.status,headers});
   }catch{return new Response('Not found',{status:404});}
  });
- const updater=await createUpdater(!!fixture);
+ const updater=await createUpdater(!!fixture||!!mainPlay);
  const modpack=new ModpackVerifier(fixture??storage,app.getVersion(),fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition'),version);
  const levelBEnabled=process.argv.includes('--distribution-level-b'),profileIndex=process.argv.indexOf('--level-b-profile'),levelBProfileFile=levelBEnabled&&profileIndex>=0?process.argv[profileIndex+1]:undefined;if(levelBEnabled&&(!levelBProfileFile||!path.isAbsolute(levelBProfileFile)))throw Error('Explicit absolute public test profile required');const levelBProfile=levelBProfileFile?await readTestProfile(levelBProfileFile):undefined;
- const distribution=new DistributionService(storage,levelBProfile);await distribution.initialize();state.distribution=distribution.snapshot();
- const management=new ManagementService(storage,app.getVersion(),()=>({directory:settings.directory,orderDirectory:fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition'),runtime:state.scan,channel:settings.channel,iniDirectory:fixture?path.join(fixture,'ini'):path.join(app.getPath('documents'),'My Games','Skyrim Special Edition')}),async(plan,hash)=>{if(smoke)return false;const answer=await dialog.showMessageBox(window,{type:'warning',title:'Review exact Skyrim modpack plan',message:'Authorize this exact installation transaction?',detail:hash+'\n'+JSON.stringify(plan,null,2),buttons:['Cancel','Authorize this plan'],defaultId:0,cancelId:0,noLink:true});return answer.response===1;},version,undefined,undefined,(grant,ref,signal)=>downloads.stage(grant,ref,signal));await management.initialize();state.management=management.snapshot();
- const installer=new InstallerSandboxDemo(storage);await installer.initialize();state.installer=installer.snapshot();
+ const distribution=new DistributionService(storage,levelBProfile);if(!mainPlay)await distribution.initialize();state.distribution=distribution.snapshot();
+ const management=new ManagementService(storage,app.getVersion(),()=>({directory:settings.directory,orderDirectory:fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition'),runtime:state.scan,channel:settings.channel,iniDirectory:fixture?path.join(fixture,'ini'):path.join(app.getPath('documents'),'My Games','Skyrim Special Edition')}),async(plan,hash)=>{if(smoke)return false;const answer=await dialog.showMessageBox(window,{type:'warning',title:'Review exact Skyrim modpack plan',message:'Authorize this exact installation transaction?',detail:hash+'\n'+JSON.stringify(plan,null,2),buttons:['Cancel','Authorize this plan'],defaultId:0,cancelId:0,noLink:true});return answer.response===1;},version,undefined,undefined,(grant,ref,signal)=>downloads.stage(grant,ref,signal));if(!mainPlay)await management.initialize();state.management=management.snapshot();
+ const installer=new InstallerSandboxDemo(storage);if(!mainPlay)await installer.initialize();state.installer=installer.snapshot();
+ if(mainPlay&&settings.directory){
+  try{await runtimePreparation.refreshMainPlayRecovery(settings.directory,path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition'));}
+  catch(error){await log('Main Play recovery check: '+(error instanceof Error?error.message:'Unknown error'));}
+ }
  state.modpack=modpack.snapshot();
  state.launcherUpdate=updater.snapshot();
  const window=new BrowserWindow({width:1180,height:780,minWidth:960,minHeight:680,show:true,backgroundColor:'#101310',title:'Frostveil Launcher',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
@@ -116,8 +131,10 @@ async function start(){
  window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
  window.webContents.session.setPermissionCheckHandler(()=>false);
  window.webContents.on('will-attach-webview',event=>event.preventDefault());
+ const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','play']);
  const handler=(name:string,fn:(arg:unknown)=>Promise<void>)=>ipcMain.handle('launcher:'+name,async(event,arg)=>{
   if(event.sender!==window.webContents||!authorize(event.senderFrame?.url??'',event.senderFrame===window.webContents.mainFrame))throw Error('Unauthorized IPC sender');
+  if(mainPlay&&!mainPlayActions.has(name))throw Error('ใช้ปุ่มตรวจ เตรียมเกม Play หรือคืนค่าในโหมดเซิร์ฟเวอร์หลัก');
   if(name==='status'||name==='cancel-runtime'||name==='cancel-server-files'||name==='cancel-graphics-pack'||name==='cancel-management'||name==='cancel-distribution'||name==='cancel-modpack'||name==='cancel-installer-sandbox'){await fn(arg);return structuredClone(state);}
   if(busy)throw Error('Another operation is in progress');busy=true;
   try{await fn(arg);return structuredClone(state);}catch(error){const message=error instanceof Error?error.message:'Operation failed';await log(message);throw Error(message);}finally{busy=false;}
@@ -125,6 +142,7 @@ async function start(){
  const noArgument=(arg:unknown)=>{if(arg!==undefined)throw Error('Unexpected IPC input');};
  const runtimeDirectories=()=>{if(smoke)throw Error('Real runtime preparation disabled in fixture smoke');if(!settings.directory)throw Error('Select your Steam Skyrim installation first');return{game:settings.directory,config:path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition')};};
  handler('inspect-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.inspect(d.game,d.config);});
+ handler('verify-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.verifyFull(d.game,d.config);await scan();});
  handler('prepare-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.prepare(d.game,d.config);await scan();});
  handler('restore-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.restore(d.game,d.config);await scan();});
  handler('cancel-runtime',async arg=>{noArgument(arg);runtimePreparation.cancel();graphicsPreparation?.abort(Error('Runtime preparation cancelled'));graphicsPack.cancel();downloads.cancel();});
@@ -162,10 +180,32 @@ async function start(){
  handler('cancel-installer-sandbox',async arg=>{noArgument(arg);installer.cancel();});
  handler('cancel-modpack',async arg=>{noArgument(arg);modpack.cancel();});
  handler('backup',async arg=>{noArgument(arg);if(!settings.directory)throw Error('Select a game installation first');state.backup=null;state.backup=await createBackup(settings.directory,path.join(storage,'backups'),profile);await log(`Verified integration backup: ${state.backup.files} files (${state.backup.skipped.length} skipped); not a full game backup`);});
- handler('play',async arg=>{noArgument(arg);if(['downloading','installing'].includes(updater.snapshot().state))throw Error('Finish launcher update operation first');if(!settings.directory)throw Error('Select your Skyrim installation first');await launch.play(async()=>{if(!smoke){const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');if(!fixture){await runtimePreparation.prepare(settings.directory,orderDirectory);await runtimePreparation.beginModpack(settings.directory,orderDirectory);await prepareGraphics(orderDirectory);await repairClientForPlay(settings.directory,storage,gameRunning);}await downloads.prepareForPlay(settings.directory,orderDirectory);if(!fixture)await runtimePreparation.completeModpack(settings.directory,orderDirectory);}const current=await scan(!smoke&&!fixture);if(!current)throw Error('No installation selected');if(mandatoryPackPolicy){await modpack.scan(settings.directory,settings.channel,current);modpack.enforce();}return current;});await log('SKSE process started; in-game/server connection still requires manual verification');});
+ handler('play',async arg=>{
+  noArgument(arg);
+  if(['downloading','installing'].includes(updater.snapshot().state))throw Error('Finish launcher update operation first');
+  if(!settings.directory)throw Error('Select your Skyrim installation first');
+  await launch.play(async()=>{
+   if(mainPlay){
+    await assertMainPlayListening(mainPlay);
+    const {game,config}=runtimeDirectories();
+    await runtimePreparation.prepare(game,config);
+    await assertMainPlayListening(mainPlay);
+   }else if(!smoke){
+    const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');
+    if(!fixture){await runtimePreparation.prepare(settings.directory,orderDirectory);await runtimePreparation.beginModpack(settings.directory,orderDirectory);await prepareGraphics(orderDirectory);await repairClientForPlay(settings.directory,storage,gameRunning);}
+    await downloads.prepareForPlay(settings.directory,orderDirectory);
+    if(!fixture)await runtimePreparation.completeModpack(settings.directory,orderDirectory);
+   }
+   const current=await scan(!smoke&&!fixture);
+   if(!current)throw Error('No installation selected');
+   if(!mainPlay&&mandatoryPackPolicy){await modpack.scan(settings.directory,settings.channel,current);modpack.enforce();}
+   return current;
+  });
+  await log('SKSE process started; in-game/server connection still requires manual verification');
+ });
  app.on('second-instance',()=>{window.show();if(window.isMinimized())window.restore();window.focus();});
  window.once('ready-to-show',()=>{window.show();});
  await window.loadURL('app://launcher/index.html');window.show();window.focus();
- if(!fixture)void updater.check();
+ if(!fixture&&!mainPlay)void updater.check();
  app.on('window-all-closed',()=>app.quit());
 }

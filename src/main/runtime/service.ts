@@ -7,19 +7,27 @@ import {registerRuntimePreparationTarget} from '../installer/managed-target';
 import {MetadataStore} from '../installer/metadata';
 import {verifySteamSelection,assertSteamIdle} from './steam';
 import {authenticateRuntimeCohort,type RuntimeCohort} from './policy';
-import {RuntimeTransaction} from './transaction';
+import {RuntimeTransaction,hashWithObservations,type VerificationProgress} from './transaction';
 import {ensureDepotHelper,acquireDepots} from './depot';
 import type {RuntimePreparationState} from '../../shared/runtime-contracts';
+import {mainPlayPreimage,openMainPlay,type MainPlayLocation} from './main-play';
 const policyUrl='https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/runtime/steam-1170.json';
 
 export class RuntimePreparation {
  private state:RuntimePreparationState={phase:'idle',message:'ตรวจและเตรียม Steam Skyrim 1.6.1170.0 ก่อนเปิดเกม',targetRuntime:'1.6.1170.0',changedFiles:0,downloadBytes:0,backupBytes:0,stagingBytes:0,canRestore:false};
  private listeners=new Set<(state:RuntimePreparationState)=>void>();private operation?:AbortController;
  private prepared?:{game:string;config:string;tx:RuntimeTransaction};
- constructor(private storage:string,private bundledPolicy:string,private iniDirectory?:string){}
+ private lastInstallationId?:string;
+ constructor(private storage:string,private bundledPolicy:string,private iniDirectory?:string,private mainPlay?:MainPlayLocation){}
  snapshot(){return structuredClone(this.state);}
  subscribe(fn:(s:RuntimePreparationState)=>void){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}
+ scanHasher(){const id=this.lastInstallationId;return id?(file:string,relative:string)=>hashWithObservations(id,relative,file):undefined;}
  private update(patch:Partial<RuntimePreparationState>){this.state={...this.state,...patch};for(const fn of this.listeners){try{fn(this.snapshot());}catch{/* UI listeners cannot interrupt authenticated recovery. */}}}
+ private onVerifyProgress(progress:VerificationProgress){
+  const verb=progress.fullVerify?'กำลังตรวจ SHA-256 ครบทุกไฟล์':'กำลังตรวจความสมบูรณ์ไฟล์เกม';
+  const detail=progress.total?` ${progress.current.toLocaleString()} / ${progress.total.toLocaleString()} (แคช ${progress.cached.toLocaleString()} · ตรวจใหม่ ${progress.hashed.toLocaleString()})`:'';
+  this.update({phase:'checking',message:verb+detail,progress});
+ }
  cancel(){this.prepared=undefined;this.operation?.abort(Error('Runtime preparation cancelled'));}
  private async context(game:string,config:string){
   const selection=await verifySteamSelection(game,await steamRoots());await safeDirectory(config);await safeDirectory(this.storage);
@@ -46,35 +54,86 @@ export class RuntimePreparation {
   await store.write('runtime-preparation/policy-ledger.json',{createdAt,sha256});
  }
  async inspect(game:string,config:string){return this.run(async signal=>{
-  this.update({phase:'checking',message:'ตรวจเกมและ metadata ที่ลงลายเซ็นแล้ว',authQr:undefined});
-  const c=await this.context(game,config);this.update(await (await RuntimeTransaction.forRecovery(c.grant,c.guard)).history());const p=await this.loadPolicy(signal);await this.ledger(c.store,p);
-  const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp}),plan=await tx.inspect();
-  this.update({...plan,phase:plan.recoveryRequired?'blocked':'ready',message:plan.recoveryRequired?'ต้องกู้การเตรียมเกมที่หยุดกลางทางก่อน Play':'ตรวจแล้ว — แสดงพื้นที่ที่ต้องใช้ก่อนเตรียมเกม'});
+  this.update({phase:'checking',message:'ตรวจเกมและ metadata ที่ลงลายเซ็นแล้ว',progress:undefined,authQr:undefined});
+  if(this.mainPlay)return this.inspectOrApplyMainPlay(game,config,signal,false,false);
+  const c=await this.context(game,config);this.lastInstallationId=c.grant.id;this.update(await (await RuntimeTransaction.forRecovery(c.grant,c.guard)).history());const p=await this.loadPolicy(signal);await this.ledger(c.store,p);
+  const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp,persistHashCache:true,onProgress:pr=>this.onVerifyProgress(pr)}),plan=await tx.inspect();
+  await tx.flushHashCache();
+  this.update({...plan,phase:plan.recoveryRequired?'blocked':'ready',progress:undefined,message:plan.recoveryRequired?'ต้องกู้การเตรียมเกมที่หยุดกลางทางก่อน Play':'ตรวจแล้ว — แสดงพื้นที่ที่ต้องใช้ก่อนเตรียมเกม'});
+ });}
+ async verifyFull(game:string,config:string){return this.run(async signal=>{
+  this.update({phase:'checking',message:'กำลังตรวจ SHA-256 ครบทุกไฟล์ (Full Verify)…',progress:undefined,authQr:undefined});
+  if(this.mainPlay)return this.inspectOrApplyMainPlay(game,config,signal,false,true);
+  const c=await this.context(game,config);this.lastInstallationId=c.grant.id;this.update(await (await RuntimeTransaction.forRecovery(c.grant,c.guard)).history());const p=await this.loadPolicy(signal);await this.ledger(c.store,p);
+  const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp,persistHashCache:true,forceVerify:true,onProgress:pr=>this.onVerifyProgress(pr)}),plan=await tx.inspect();
+  await tx.flushHashCache();
+  this.update({...plan,phase:plan.recoveryRequired?'blocked':'ready',progress:undefined,message:plan.recoveryRequired?'ต้องกู้การเตรียมเกมที่หยุดกลางทางก่อน Play':'ตรวจ SHA-256 ครบทุกไฟล์แล้ว — พร้อมใช้งาน'});
  });}
  async prepare(game:string,config:string){return this.run(async signal=>{
   this.prepared=undefined;
-  this.update({phase:'checking',message:'ตรวจชุดไฟล์ Skyrim และส่วนเสริม',authQr:undefined});
-  const c=await this.context(game,config);if(await c.guard())throw Error('Close Skyrim/SKSE before runtime preparation');
+  this.update({phase:'checking',message:'ตรวจชุดไฟล์ Skyrim และส่วนเสริม',progress:undefined,authQr:undefined});
+  if(this.mainPlay)return this.inspectOrApplyMainPlay(game,config,signal,true,false);
+  const c=await this.context(game,config);this.lastInstallationId=c.grant.id;if(await c.guard())throw Error('Close Skyrim/SKSE before runtime preparation');
   const recovery=await RuntimeTransaction.forRecovery(c.grant,c.guard);await recovery.recover();
-  const p=await this.loadPolicy(signal);await this.ledger(c.store,p);const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp}),plan=await tx.inspect();this.update({...plan});
+  const p=await this.loadPolicy(signal);await this.ledger(c.store,p);const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp,persistHashCache:true,onProgress:pr=>this.onVerifyProgress(pr)}),plan=await tx.inspect();this.update({...plan,progress:undefined});
   if(plan.changedFiles){
    const required=plan.backupBytes+plan.stagingBytes+plan.downloadBytes*2+128*1024**2;
    for(const root of [c.grant.installation,c.grant.payloads,this.storage,c.grant.configDirectory!]){const stat=await fs.statfs(root);if(Number(stat.bavail)*Number(stat.bsize)<required)throw Error('Insufficient disk space for download, staging and original-file backups');}
    const needed=await tx.neededPayloads();
    const digest=createHash('sha256').update(JSON.stringify({depots:p.depots,files:p.files})).digest('hex'),cache=path.join(c.grant.payloads,'steam-depots',digest);await safeDirectory(cache);
    let source=cache;if(needed.length){const helper=await ensureDepotHelper(this.storage,p,signal);source=await acquireDepots(p,helper,cache,signal,(phase,message,authQr)=>this.update({phase,message,authQr}),needed);}
-   this.update({phase:'applying',message:'ตรวจครบแล้ว กำลังเตรียม runtime และพักส่วนเสริมที่ไม่ใช้',authQr:undefined});await tx.apply(source,signal);if(needed.length)await tx.clearAcquiredCopies(source,needed);
+   this.update({phase:'applying',message:'ตรวจครบแล้ว กำลังเตรียม runtime และพักส่วนเสริมที่ไม่ใช้',progress:undefined,authQr:undefined});await tx.apply(source,signal);if(needed.length)await tx.clearAcquiredCopies(source,needed);
   }
   if(await fileVersion(await safeFile(game,'SkyrimSE.exe'))!=='1.6.1170.0')throw Error('Final runtime version verification failed; restore is available');
-  const final=await tx.inspect();if(final.changedFiles!==0)throw Error('Runtime cohort verification failed after preparation');
-  this.update({...final,phase:'ready',message:'Skyrim 1.6.1170.0 และชุดส่วนเสริมผ่านตรวจแล้ว — ติดตั้ง modpack ต่อได้',authQr:undefined});
+  const final=plan.changedFiles?await tx.inspect():plan;if(final.changedFiles!==0)throw Error('Runtime cohort verification failed after preparation');
+  await tx.flushHashCache();
+  this.update({...final,phase:'ready',progress:undefined,message:'Skyrim 1.6.1170.0 และชุดส่วนเสริมผ่านตรวจแล้ว — ติดตั้ง modpack ต่อได้',authQr:undefined});
   signal.throwIfAborted();this.prepared={game,config,tx};
  });}
+ private async inspectOrApplyMainPlay(game:string,config:string,signal:AbortSignal,apply:boolean,forceVerify:boolean){
+  const location=this.mainPlay!,c=await this.context(game,config);
+  this.lastInstallationId=c.grant.id;
+  const options={mainPlayPreimage:mainPlayPreimage(location),iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp};
+  const recovery=await RuntimeTransaction.forRecovery(c.grant,c.guard,options);
+  this.update(await recovery.historyMainPlay());
+  const local=await openMainPlay(location,game,config);
+  if(await fileVersion(await safeFile(game,'SkyrimSE.exe'))!=='1.6.1170.0')throw Error('Main Play requires Skyrim 1.6.1170.0');
+  const tx=await RuntimeTransaction.open(c.grant,local.candidate.runtime,c.guard,{...options,
+   mainPlayPack:{version:local.candidate.bundle.manifest.packVersion,manifestHash:local.candidate.bundle.manifestHash},
+   mainPlayLegacyDigest:local.legacyDigest,
+   persistHashCache:true,
+   forceVerify,
+   onProgress:pr=>this.onVerifyProgress(pr),
+  });
+  if(apply&&(await tx.historyMainPlay()).recoveryRequired)await tx.recoverMainPlay(local.readPayload,signal);
+  const plan=await tx.inspectMainPlay(local.readPayload);
+  await tx.flushHashCache();
+  this.update({...plan,phase:plan.recoveryRequired?'blocked':'ready',progress:undefined,message:plan.recoveryRequired?'ต้องกู้การเตรียมเกมที่หยุดกลางทาง':forceVerify?'ตรวจ SHA-256 ครบทุกไฟล์สำหรับเซิร์ฟเวอร์หลักแล้ว':'ตรวจชุดลงนามสำหรับเซิร์ฟเวอร์หลักแล้ว'});
+  signal.throwIfAborted();
+  if(!apply)return;
+  if(plan.changedFiles===0&&!plan.recoveryRequired){
+   await tx.commitMainPlayHighWater();
+   this.update({...plan,phase:'ready',progress:undefined,message:'ไฟล์เกมผ่านตรวจครบแล้ว กำลังเปิด SKSE…'});
+   return;
+  }
+  this.update({phase:'applying',progress:undefined,message:'กำลังเตรียมไฟล์สำหรับเซิร์ฟเวอร์หลัก'});
+  await tx.applyMainPlay(local.readPayload,signal);
+  const final=await tx.inspectMainPlay(local.readPayload);
+  if(final.changedFiles!==0||final.recoveryRequired)throw Error('Main Play preparation did not reach the signed state');
+  await tx.flushHashCache();
+  this.update({...final,phase:'ready',progress:undefined,message:'เตรียมเกมและไฟล์สำหรับเซิร์ฟเวอร์หลักครบแล้ว'});
+ }
  async beginModpack(game:string,config:string){const prepared=this.prepared;if(!prepared||prepared.game!==game||prepared.config!==config)throw Error('Prepare the verified runtime before installing modpack');await prepared.tx.beginModpack();if(this.prepared!==prepared)throw Error('Runtime preparation cancelled');this.update({canRestore:true,phase:'staging',message:'สำรองไฟล์ที่ modpack จะเปลี่ยนแล้ว กำลังติดตั้งผ่านระบบลายเซ็นเดิม'});}
  async completeModpack(game:string,config:string){if(!this.prepared||this.prepared.game!==game||this.prepared.config!==config)throw Error('Runtime preparation session changed');await this.prepared.tx.completeModpack();this.update({phase:'ready',message:'runtime / ส่วนเสริม / modpack ผ่านตรวจครบ พร้อมเปิดเกม'});this.prepared=undefined;}
- async restore(game:string,config:string){return this.run(async()=>{this.prepared=undefined;this.update({phase:'restoring',message:'ตรวจ conflict และคืนไฟล์ต้นฉบับก่อน Frostveil',authQr:undefined});const c=await this.context(game,config),tx=await RuntimeTransaction.forRecovery(c.grant,c.guard);await tx.recover();await tx.restore();this.update({phase:'idle',canRestore:false,message:'คืนไฟล์ runtime / ส่วนเสริม / modpack ที่บันทึกในรอบเตรียมนี้แล้ว'});});}
+ async refreshMainPlayRecovery(game:string,config:string){
+  if(!this.mainPlay)return;
+  const c=await this.context(game,config),tx=await RuntimeTransaction.forRecovery(c.grant,c.guard,{mainPlayPreimage:mainPlayPreimage(this.mainPlay),steamStamp:c.steamStamp});
+  const history=await tx.historyMainPlay();
+  this.update({...history,...(history.recoveryRequired?{phase:'blocked',message:'พบการเตรียมเกมที่หยุดกลางทาง คืนค่าได้จากบันทึกเดิม'}:{})});
+ }
+ async restore(game:string,config:string){return this.run(async()=>{this.prepared=undefined;this.update({phase:'restoring',message:'ตรวจ conflict และคืนไฟล์ต้นฉบับก่อน Frostveil',authQr:undefined});const c=await this.context(game,config),tx=await RuntimeTransaction.forRecovery(c.grant,c.guard,this.mainPlay?{mainPlayPreimage:mainPlayPreimage(this.mainPlay),steamStamp:c.steamStamp}:{});if(this.mainPlay){await tx.restoreMainPlay();}else{await tx.recover();await tx.restore();}this.update({phase:'idle',canRestore:false,message:'คืนไฟล์ runtime / ส่วนเสริม / modpack ที่บันทึกในรอบเตรียมนี้แล้ว'});});}
  private async run(operation:(signal:AbortSignal)=>Promise<void>){
   if(this.operation)throw Error('Runtime preparation already running');const controller=new AbortController();this.operation=controller;
-  try{await operation(controller.signal);}catch(e){this.update({phase:controller.signal.aborted?'cancelled':'blocked',message:e instanceof Error?e.message:'Runtime preparation failed',authQr:undefined});throw e;}finally{this.operation=undefined;}
+  try{await operation(controller.signal);}catch(e){this.update({phase:controller.signal.aborted?'cancelled':'blocked',progress:undefined,message:e instanceof Error?e.message:'Runtime preparation failed',authQr:undefined});throw e;}finally{this.operation=undefined;}
  }
 }

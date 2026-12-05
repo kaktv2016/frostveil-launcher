@@ -10,9 +10,14 @@ export function relativePath(value:unknown):string {
  return value;
 }
 export function contained(root:string,target:string):boolean {const p=path.relative(path.resolve(root),path.resolve(target));return p===''||(!p.startsWith('..'+path.sep)&&p!=='..'&&!path.isAbsolute(p));}
-export function checkExistingAncestors(target:string):void{
+export function checkExistingAncestors(target:string,checked?:Set<string>):void{
  const absolute=path.resolve(target),parsed=path.parse(absolute);let current=parsed.root;
- for(const part of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)){current=path.join(current,part);try{if(lstatSync(current).isSymbolicLink())throw Error('Redirected directory is not allowed');}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')break;throw error;}}
+ for(const part of absolute.slice(parsed.root.length).split(path.sep).filter(Boolean)){
+  current=path.join(current,part);
+  if(checked?.has(current))continue;
+  try{if(lstatSync(current).isSymbolicLink())throw Error('Redirected directory is not allowed');checked?.add(current);}
+  catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')break;throw error;}
+ }
 }
 export async function noLinks(target:string):Promise<void>{
  const absolute=path.resolve(target),parsed=path.parse(absolute);let current=parsed.root;
@@ -39,6 +44,10 @@ export async function safeFile(root:string,relative:string):Promise<string>{
 export async function hashFile(file:string,maxBytes=512*1024*1024):Promise<{size:number;sha256:string}>{
  const stat=await fs.stat(file);if(!stat.isFile()||stat.size>maxBytes)throw Error('File size limit exceeded');
  const hash=createHash('sha256');let bytes=0;
- for await(const chunk of createReadStream(file)){bytes+=chunk.length;if(bytes>maxBytes)throw Error('File grew beyond limit');hash.update(chunk);}
+ for await(const chunk of createReadStream(file,{highWaterMark:1024*1024})){bytes+=chunk.length;if(bytes>maxBytes)throw Error('File grew beyond limit');hash.update(chunk);}
  if(bytes!==stat.size)throw Error('File changed while hashing');return{size:bytes,sha256:hash.digest('hex')};
+}
+export async function runConcurrent<T>(items:readonly T[],concurrency:number,worker:(item:T,index:number)=>Promise<void>):Promise<void>{
+ const limit=Math.max(1,Math.min(concurrency,items.length));let next=0;
+ await Promise.all(Array.from({length:limit},async()=>{while(next<items.length){const index=next++;await worker(items[index]!,index);}}));
 }

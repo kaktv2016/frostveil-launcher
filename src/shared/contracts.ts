@@ -1,7 +1,7 @@
 export type Channel='stable'|'beta';
 export interface Dashboard {runtimePreparation?:import('./runtime-contracts').RuntimePreparationState;}
 export interface LauncherApi {
- inspectRuntime():Promise<Dashboard>;prepareRuntime():Promise<Dashboard>;restoreRuntime():Promise<Dashboard>;cancelRuntime():Promise<Dashboard>;
+ inspectRuntime():Promise<Dashboard>;verifyRuntime():Promise<Dashboard>;prepareRuntime():Promise<Dashboard>;restoreRuntime():Promise<Dashboard>;cancelRuntime():Promise<Dashboard>;
  onRuntimePreparation(listener:(state:import('./runtime-contracts').RuntimePreparationState)=>void):()=>void;
 }
 export type FileStatus='LOCAL BASELINE MATCH'|'MISSING'|'DIFFERENT'|'UNVERIFIED';
