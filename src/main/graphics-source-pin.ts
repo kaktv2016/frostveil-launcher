@@ -1,2 +1,2 @@
-// Authenticated native cursor renderer update.
-export const graphicsSourcePin={"size":498388,"sha256":"869d042275926fb13f14c44d08523572b5d0d77a35ac90ef35087370822f538c","url":"https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/frostveil-graphics-source-repair-869d042275926fb13f14c44d08523572b5d0d77a35ac90ef35087370822f538c.json"} as const;
+// Authenticated SkyMP runtime assets (fonts + Papyrus scripts) recipe 1.0.21.
+export const graphicsSourcePin={"size":500760,"sha256":"06eb82aab1e987735ad55601bb70b2fd948a94f458305efa7f8578a8998d99f9","url":"https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/frostveil-graphics-source-repair-06eb82aab1e987735ad55601bb70b2fd948a94f458305efa7f8578a8998d99f9.json"} as const;
