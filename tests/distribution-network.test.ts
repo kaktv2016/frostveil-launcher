@@ -3,6 +3,27 @@ import * as api from '../src/main/updates';import {fixture} from './distribution
 import {MetadataStore} from '../src/main/installer/metadata';
 const functions=api as any;
 async function server(handler:http.RequestListener){const s=http.createServer(handler);await new Promise<void>(r=>s.listen(0,'127.0.0.1',r));return{origin:'http://127.0.0.1:'+(s.address() as any).port,close:()=>new Promise<void>(r=>{s.closeAllConnections();s.close(()=>r());})};}
+test('pack metadata recovers from a gateway failure and reports persistent outages',async()=>{
+ const f=await fixture();
+ const calls=new Map<string,number>();
+ const s=await server((req,res)=>{
+  const endpoint=req.url!.split('/releases/')[1]!;
+  const attempt=(calls.get(endpoint)??0)+1;
+  calls.set(endpoint,attempt);
+  if(attempt===1||endpoint==='assets/999'){res.writeHead(504);res.end('Gateway timeout');return;}
+  res.end(JSON.stringify(endpoint==='latest'?f.metadata:f.envelope));
+ });
+ try{
+  const transport=functions.DistributionTransport.loopback(s.origin,'sandbox-test');
+  const provider=new functions.GitHubDistributionProvider(transport);
+  const release=await provider.resolve('stable');
+  assert.deepEqual(await provider.envelope(release),f.envelope);
+  assert.equal(calls.get('latest'),2);
+  assert.equal(calls.get('assets/100'),2);
+  await assert.rejects(transport.json('/releases/assets/999'),/504.*assets\/999/);
+  assert.equal(calls.get('assets/999'),3);
+ }finally{await s.close();}
+});
 test('real HTTP release metadata, envelope and direct payload feed verified cache',async()=>{assert.equal(typeof functions.GitHubDistributionProvider,'function');const f=await fixture();const s=await server((req,res)=>{if(req.url?.endsWith('/releases/latest')){res.end(JSON.stringify(f.metadata));return;}if(req.url?.endsWith('/assets/100'))res.end(JSON.stringify(f.envelope));else res.end(f.payloads.get(101));});try{const transport=functions.DistributionTransport.loopback(s.origin,'sandbox-test'),provider=new functions.GitHubDistributionProvider(transport);const found=await provider.resolve('stable');assert.equal(found.tag_name,'pack-v1.0.1');assert.deepEqual(await provider.envelope(found),f.envelope);const downloader=new functions.PackageDownloader(f.grant,transport);await fs.unlink(path.join(f.grant.payloads,f.manifest.files.find(x=>x.package)!.sha256+'.bin'));const file=await downloader.acquire(f.manifest.files.find(x=>x.package)!.package);assert.equal(await fs.readFile(file,'utf8'),'FROSTVEIL SYNTHETIC NOTICE v1\n');}finally{await s.close();}});
 for(const status of [404,403,429,500])test('real HTTP release discovery reports '+status,async()=>{assert.equal(typeof functions.GitHubDistributionProvider,'function');const s=await server((_req,res)=>{res.writeHead(status);res.end('refused');});try{await assert.rejects(()=>new functions.GitHubDistributionProvider(functions.DistributionTransport.loopback(s.origin,'sandbox-test')).resolve('stable'),new RegExp(String(status)));}finally{await s.close();}});
 for(const behavior of ['valid-range','full-200','bad-range','changed-etag','corrupt','oversized','retry','redirect-denied','redirect-loop','disk-full','cancel'])test('real streamed HTTP '+behavior,async()=>{assert.equal(typeof functions.PackageDownloader,'function');const f=await fixture(),bytes=Buffer.alloc(512*1024,42),sha256=createHash('sha256').update(bytes).digest('hex'),ref={...f.manifest.files.find(x=>x.package)!.package,sha256,size:bytes.length};const ranges:string[]=[],controller=new AbortController();let calls=0;const s=await server((req,res)=>{calls++;ranges.push(req.headers.range??'');if(behavior==='redirect-denied'){res.writeHead(302,{location:'http://localhost:1/evil'});res.end();return;}if(behavior==='redirect-loop'){res.writeHead(302,{location:s.origin+req.url});res.end();return;}if(behavior==='retry'&&calls===1){res.writeHead(503);res.end();return;}const offset=Number(req.headers.range?.match(/bytes=(\d+)-/)?.[1]??0);let payload=behavior==='corrupt'?Buffer.alloc(bytes.length,43):behavior==='oversized'?Buffer.concat([bytes,Buffer.from('x')]):bytes;res.setHeader('etag',behavior==='changed-etag'&&offset?'"changed"':'"fixture"');if(offset&&behavior!=='full-200'){res.statusCode=206;res.setHeader('content-range',`bytes ${behavior==='bad-range'?offset+1:offset}-${bytes.length-1}/${bytes.length}`);payload=payload.subarray(offset);}res.setHeader('content-length',payload.length);let i=0;const timer=setInterval(()=>{if(res.destroyed){clearInterval(timer);return;}const chunk=payload.subarray(i,i+32768);res.write(chunk);i+=chunk.length;if(i>=payload.length){clearInterval(timer);res.end();}},5);});try{const transport=functions.DistributionTransport.loopback(s.origin,'sandbox-test');let paused=false;const first=new functions.PackageDownloader(f.grant,transport,{attempts:2,backoffMs:1,onProgress:(p:any)=>{if(['valid-range','full-200','bad-range','changed-etag','cancel'].includes(behavior)&&p.bytes>=65536&&!paused){paused=true;controller.abort();}},writeChunk:behavior==='disk-full'?async()=>{throw Object.assign(Error('full'),{code:'ENOSPC'});}:undefined});
