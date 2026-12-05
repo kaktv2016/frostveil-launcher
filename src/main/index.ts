@@ -17,6 +17,7 @@ import {scanInstallation} from './installation';
 import {discoverSteam} from './discovery';
 import {fileVersion,steamRoots,gameRunning,startSkse} from './windows';
 import {createBackup} from './backup';
+import {inspectStorage,cleanStorageCache,resolveStorageDirectory} from './storage';
 import {GameLauncher} from './launch';
 import {authorize,validateSettings} from './authorization';
 import {contained,relativePath,safeDirectory,safeFile,noLinks,checkExistingAncestors} from './files';
@@ -30,7 +31,8 @@ import type {Dashboard,Profile,Settings} from '../shared/contracts';
 const smoke=process.argv.includes('--smoke');
 const fixture=smoke?process.env.SKYRIM_LAUNCHER_FIXTURE:undefined;
 if(smoke&&!fixture)throw Error('Smoke mode requires a synthetic fixture directory');
-const storage=fixture?path.join(fixture,'app-data'):path.join(process.env.LOCALAPPDATA??app.getPath('userData'),'SkyrimRPLauncher');
+const isDisposableUpdateTest=process.argv.includes('--launcher-update-test')&&process.env.FROSTVEIL_DISPOSABLE_UPDATE_TEST==='1';
+const storage=resolveStorageDirectory({isPackaged:app.isPackaged,exePath:app.getPath('exe'),fixture,localAppData:process.env.LOCALAPPDATA,fallbackUserData:app.getPath('userData'),isUpdateTest:isDisposableUpdateTest});
 checkExistingAncestors(storage);
 app.setPath('userData',path.join(storage,'user-data'));
 protocol.registerSchemesAsPrivileged([{scheme:'app',privileges:{standard:true,secure:true,supportFetchAPI:true}}]);
@@ -131,7 +133,7 @@ async function start(){
  window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
  window.webContents.session.setPermissionCheckHandler(()=>false);
  window.webContents.on('will-attach-webview',event=>event.preventDefault());
- const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','play']);
+ const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','inspect-storage','clean-storage','play']);
  const handler=(name:string,fn:(arg:unknown)=>Promise<void>)=>ipcMain.handle('launcher:'+name,async(event,arg)=>{
   if(event.sender!==window.webContents||!authorize(event.senderFrame?.url??'',event.senderFrame===window.webContents.mainFrame))throw Error('Unauthorized IPC sender');
   if(mainPlay&&!mainPlayActions.has(name))throw Error('ใช้ปุ่มตรวจ เตรียมเกม Play หรือคืนค่าในโหมดเซิร์ฟเวอร์หลัก');
@@ -146,6 +148,8 @@ async function start(){
  handler('prepare-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.prepare(d.game,d.config);await scan();});
  handler('restore-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.restore(d.game,d.config);await scan();});
  handler('cancel-runtime',async arg=>{noArgument(arg);runtimePreparation.cancel();graphicsPreparation?.abort(Error('Runtime preparation cancelled'));graphicsPack.cancel();downloads.cancel();});
+ handler('inspect-storage',async arg=>{noArgument(arg);state.storage=await inspectStorage(storage,state.storage?.lastCleanup);});
+ handler('clean-storage',async arg=>{if(smoke)throw Error('Storage cleanup is disabled in fixture smoke');state.storage=await cleanStorageCache(storage,fixture?async()=>false:gameRunning,arg);const cleanup=state.storage.lastCleanup;await log(`Cleaned launcher cache: freed ${((cleanup?.freedBytes??0)/1024/1024).toFixed(1)} MiB (${cleanup?.removedFiles??0} files); Restore backups preserved`);});
  handler('download-server-files',async arg=>{noArgument(arg);if(smoke)throw Error('Production download is disabled in fixture smoke');if(!settings.directory)throw Error('Select a game folder first');const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');await downloads.installAndActivate(settings.directory,orderDirectory);await scan();await log('Server files and SkyUI installed and activated in plugins.txt');});
  handler('cancel-server-files',async arg=>{noArgument(arg);downloads.cancel();});
  handler('download-graphics-pack',async arg=>{noArgument(arg);if(smoke)throw Error('Graphics download is disabled in fixture smoke');if(!settings.directory)throw Error('Select a game folder first');const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');await prepareGraphics(orderDirectory,true);await scan();await log('Graphics pack and original-source assets verified');});

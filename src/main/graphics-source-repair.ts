@@ -120,7 +120,13 @@ export async function repairGraphicsSources(game:string,storage:string,running:(
    for(let i=0;i<changed.length;i++){options.signal?.throwIfAborted();await stopped();const {entry,before}=changed[i]!;if(!equal(await observe(game,entry.path),before))throw Error('Graphics target changed during repair');const stage=await safeFile(tx,'stage/'+i);if(!equal(await hashFile(stage,MAX),entry))throw Error('Graphics staging changed');await atomic(entry.path,await fs.readFile(stage),before);options.progress?.('applied',i+1,changed.length);}
    options.signal?.throwIfAborted();
    for(const {entry} of changed){if(!equal(await observe(game,entry.path),entry))throw Error('Installed graphics hash mismatch');}
-   await fs.rename(active,path.join(tx,'complete.json'));return{changed:changed.length,backupDirectory:tx};
+   await fs.rename(active,path.join(tx,'complete.json'));
+   // Drop verified temporary staging/extracted archive members after durable completion; retain before/ backups and complete.json.
+   await fs.rm(path.join(tx,'stage'),{recursive:true,force:true}).catch(()=>{});
+   for(const entry of await fs.readdir(tx,{withFileTypes:true}).catch(()=>[])){
+    if(entry.name.startsWith('member-'))await fs.rm(path.join(tx,entry.name),{recursive:true,force:true}).catch(()=>{});
+   }
+   return{changed:changed.length,backupDirectory:tx};
   }catch(error){if(!await running())await rollback(journal);throw error;}
  }finally{await lock.close();await fs.unlink(lockPath);}
 }

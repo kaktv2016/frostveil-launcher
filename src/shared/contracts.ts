@@ -1,7 +1,8 @@
 export type Channel='stable'|'beta';
-export interface Dashboard {runtimePreparation?:import('./runtime-contracts').RuntimePreparationState;}
+export interface Dashboard {runtimePreparation?:import('./runtime-contracts').RuntimePreparationState;storage?:import('./storage-contracts').StorageSummary;}
 export interface LauncherApi {
  inspectRuntime():Promise<Dashboard>;verifyRuntime():Promise<Dashboard>;prepareRuntime():Promise<Dashboard>;restoreRuntime():Promise<Dashboard>;cancelRuntime():Promise<Dashboard>;
+ inspectStorage():Promise<Dashboard>;cleanStorage(categories?:import('./storage-contracts').CleanableStorageCategoryId[]):Promise<Dashboard>;
  onRuntimePreparation(listener:(state:import('./runtime-contracts').RuntimePreparationState)=>void):()=>void;
 }
 export type FileStatus='LOCAL BASELINE MATCH'|'MISSING'|'DIFFERENT'|'UNVERIFIED';

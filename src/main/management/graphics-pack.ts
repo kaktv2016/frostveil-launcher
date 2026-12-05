@@ -281,6 +281,8 @@ export class GraphicsPackService {
     });
     await this.repairNestedEmbersFolders(gameDirectory);
     await this.extractToGame(patchArchive, gameDirectory);
+    // Remove verified patch ZIP from r2-cache after successful extraction so disk space is not doubled.
+    await fs.unlink(patchArchive).catch(() => {});
   }
 
   private async repairNestedEmbersFolders(gameDirectory: string): Promise<void> {
@@ -493,6 +495,9 @@ export class GraphicsPackService {
       this.update({ message: 'Locking canonical Master-First load order in plugins.txt...' });
       await this.activatePlugins(manifest, orderDirectory);
       await this.enforceSkyrimPrefs();
+
+      // Auto-clean extracted base ZIP archive from r2-cache after full SHA-256 verification succeeds.
+      await fs.unlink(targetArchive).catch(() => {});
 
       this.update({
         phase: 'complete',
