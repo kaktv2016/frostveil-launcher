@@ -227,17 +227,17 @@ function App() {
 
   const refresh = () => act(() => window.launcher.scan());
   const refreshServer = () => {
-    void window.launcher.checkServerStatus().then(next => setData(next)).catch(() => {});
+    void window.launcher.checkServerStatus().then(mergeDashboard).catch(() => {});
   };
   const cancelActive = useCallback(() => {
     void window.launcher
       .cancelRuntime()
       .then(next => {
-        setData(next);
+        mergeDashboard(next);
         pushToast('info', t(lang, 'err.cancelled'), 'cancel-op');
       })
       .catch(e => setActiveError({tab, error: parseIpcError(e)}));
-  }, [lang, pushToast, tab]);
+  }, [lang, mergeDashboard, pushToast, tab]);
 
   const patchSettings = (patch: Partial<Omit<Settings, 'schemaVersion'>>) => {
     void act(async () => {

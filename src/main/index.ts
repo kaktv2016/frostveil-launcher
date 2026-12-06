@@ -117,7 +117,11 @@ async function start() {
         }
       : {
           crashLogReader: new DefaultCrashLogReader({
-            extraDirs: [path.join(skyrimDocsDir, 'SKSE'), path.join(skyrimDocsDir, 'Crashlogs')],
+            extraDirs: [
+              path.join(skyrimDocsDir, 'SKSE'),
+              path.join(skyrimDocsDir, 'SKSE', 'Crashlogs'),
+              path.join(skyrimDocsDir, 'Crashlogs'),
+            ],
           }),
         }
   );

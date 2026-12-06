@@ -213,12 +213,15 @@ export class DefaultCrashLogReader implements CrashLogReader {
 
       for (const name of entries) {
         const lower = name.toLowerCase();
+        // Real CrashLogger SSE crash dumps are named crash-YYYY-MM-DD-HH-MM-SS.log;
+        // CrashLogger.log itself is an always-written normal startup log and must be marker-checked.
         const isExplicitCrashFile =
           /^crash[-_.].*\.(log|txt|dmp)$/i.test(name) ||
-          /^crashlogger.*\.(log|txt)$/i.test(name) ||
           lower === 'crash.log';
-        const isSkyrimPlatformLog = /^skyrimplatform.*\.log$/i.test(name);
-        if (!isExplicitCrashFile && !isSkyrimPlatformLog) continue;
+        const isMarkerScannedLog =
+          /^skyrimplatform.*\.log$/i.test(name) ||
+          /^crashlogger.*\.(log|txt)$/i.test(name);
+        if (!isExplicitCrashFile && !isMarkerScannedLog) continue;
 
         const fullPath = path.join(dir, name);
         let stat;
@@ -229,7 +232,7 @@ export class DefaultCrashLogReader implements CrashLogReader {
         }
         if (!stat.isFile() || stat.mtimeMs < sinceMs) continue;
 
-        if (isSkyrimPlatformLog && !isExplicitCrashFile) {
+        if (isMarkerScannedLog && !isExplicitCrashFile) {
           const hasFatal = await this.fileContainsCrashMarker(fullPath);
           if (!hasFatal) continue;
         }
@@ -1489,7 +1492,7 @@ export class GameLifecycleMonitor {
         elapsedMs,
         exitCode: session.observedExitCode,
       };
-    } else {
+    } else if (!session.gracefulCloseRequested) {
       const freshLog = await this.safeFindCrashLog(session.launchStartedAtMs, session.gameDirectory);
       if (freshLog) {
         crashEvidence = {
@@ -1500,7 +1503,6 @@ export class GameLifecycleMonitor {
           logTimestamp: new Date(freshLog.mtimeMs).toISOString(),
         };
       } else if (
-        !session.gracefulCloseRequested &&
         elapsedMs < this.shortSessionWindowMs &&
         elapsedMs < this.earlyCrashWindowMs
       ) {

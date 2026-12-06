@@ -627,7 +627,7 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
   assert.equal(missingDir.ctaLabel, 'SELECT GAME FOLDER');
   assert.equal(missingDir.ctaDisabled, false);
 
-  // Running managed -> Play disabled, Return to Game & Request Close shown
+  // Running managed -> Primary CTA turns into red CLOSE GAME button (opens confirm modal), Return to Game shown
   const runningManaged = derivePlayDockViewModel({
     lang: 'en',
     lifecycle: {
@@ -644,10 +644,31 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
     busy: false,
     hasSelectFolderHandler: true,
   });
-  assert.equal(runningManaged.ctaDisabled, true);
-  assert.equal(runningManaged.ctaLabel, 'GAME RUNNING');
+  assert.equal(runningManaged.ctaMode, 'close-game');
+  assert.equal(runningManaged.ctaVariant, 'danger');
+  assert.equal(runningManaged.ctaDisabled, false);
+  assert.equal(runningManaged.ctaLabel, 'CLOSE GAME');
   assert.equal(runningManaged.showReturnToGame, true);
   assert.equal(runningManaged.showRequestClose, true);
+
+  const runningManagedTh = derivePlayDockViewModel({
+    lang: 'th',
+    lifecycle: {
+      ...baseLifecycle,
+      phase: 'RUNNING_MANAGED',
+      pid: 1234,
+      managed: true,
+      canPlay: false,
+      canReturnToGame: true,
+      canRequestClose: true,
+    },
+    hasDirectory: true,
+    scanReady: true,
+    busy: false,
+    hasSelectFolderHandler: true,
+  });
+  assert.equal(runningManagedTh.ctaLabel, 'ปิดเกม');
+  assert.equal(runningManagedTh.ctaVariant, 'danger');
 
   // Running external -> Return to Game shown, Request Close hidden
   const runningExternal = derivePlayDockViewModel({
@@ -868,3 +889,49 @@ test(
     }
   },
 );
+
+
+test('normal CrashLogger.log startup output and user-requested graceful close do NOT false-positive CRASH_SUSPECTED', async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fv-crashlogger-normal-'));
+  try {
+    const startMs = Date.now() - 1000;
+    const normalInitLog = path.join(tmp, 'CrashLogger.log');
+    await fs.writeFile(normalInitLog, 'CrashLogger SSE v1.15.0 initialized successfully\nListening for exceptions...\n');
+    const reader = new DefaultCrashLogReader({extraDirs: [tmp]});
+    assert.equal(await reader.findFreshCrashLog(startMs), null, 'Normal CrashLogger.log must not be flagged as a crash');
+
+    // A real crash dump file (crash-YYYY-MM-DD...) IS detected
+    const realCrashDump = path.join(tmp, 'crash-2026-12-06-20-30-00.log');
+    await fs.writeFile(realCrashDump, 'Skyrim SSE v1.6.1170\nUnhandled exception "EXCEPTION_ACCESS_VIOLATION"\n');
+    const found = await reader.findFreshCrashLog(startMs);
+    assert.ok(found && path.basename(found.path) === 'crash-2026-12-06-20-30-00.log');
+
+    // Graceful close requested by user exits cleanly to IDLE even if a log exists
+    const clock = new MockClock();
+    const inspector = new MockInspector();
+    const windowController = new MockWindowController();
+    const monitor = new GameLifecycleMonitor({
+      inspector,
+      windowController,
+      crashLogReader: {findFreshCrashLog: async () => ({path: realCrashDump, mtimeMs: clock.currentMs})},
+      now: clock.now,
+    });
+    monitor.markLaunchStarted('C:\\Skyrim\\SkyrimSE.exe');
+    inspector.processes = [{pid: 7771, name: 'SkyrimSE', exePath: 'C:\\Skyrim\\SkyrimSE.exe', creationTimeMs: clock.currentMs}];
+    await monitor.pollNow();
+    assert.equal(monitor.getSnapshot().phase, 'RUNNING_MANAGED');
+
+    const closeRes = await monitor.requestGracefulClose();
+    assert.equal(closeRes.ok, true);
+    assert.equal(monitor.getSnapshot().phase, 'EXITING');
+
+    clock.advance(2000);
+    inspector.processes = [];
+    await monitor.pollNow();
+    assert.equal(monitor.getSnapshot().phase, 'IDLE');
+    assert.equal(monitor.getSnapshot().crashEvidence, undefined);
+    await monitor.dispose();
+  } finally {
+    await fs.rm(tmp, {recursive: true, force: true});
+  }
+});

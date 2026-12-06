@@ -32,6 +32,7 @@ export const en: Record<I18nKey, string> = {
   'play.selectFolder': 'SELECT GAME FOLDER',
   'play.updating': 'UPDATING LAUNCHER…',
   'play.returnToGame': 'Return to Game',
+  'play.closeGame': 'CLOSE GAME',
   'play.requestClose': 'Request Graceful Close',
   'play.closeConfirmTitle': 'Confirm Graceful Close Request',
   'play.closeConfirmBody':

@@ -73,7 +73,8 @@ export function formatEta(seconds: number | null): string {
 
 export interface PlayDockViewModel {
   ctaLabel: string;
-  ctaMode: 'play' | 'select-folder';
+  ctaMode: 'play' | 'select-folder' | 'close-game';
+  ctaVariant: 'primary' | 'danger';
   ctaDisabled: boolean;
   statusText: string;
   footnoteLeft: string;
@@ -120,7 +121,8 @@ export function derivePlayDockViewModel(params: {
   const hasActiveOp = Boolean(operationProgress);
 
   let ctaLabel: string;
-  let ctaMode: 'play' | 'select-folder' = 'play';
+  let ctaMode: 'play' | 'select-folder' | 'close-game' = 'play';
+  let ctaVariant: 'primary' | 'danger' = 'primary';
   let ctaDisabled: boolean;
 
   if (updaterBlocking) {
@@ -130,8 +132,15 @@ export function derivePlayDockViewModel(params: {
     ctaLabel = t(lang, 'play.launching');
     ctaDisabled = true;
   } else if (lifecycle.phase === 'RUNNING_MANAGED') {
-    ctaLabel = t(lang, 'play.runningManaged');
-    ctaDisabled = true;
+    if (lifecycle.managed && lifecycle.canRequestClose) {
+      ctaLabel = t(lang, 'play.closeGame');
+      ctaMode = 'close-game';
+      ctaVariant = 'danger';
+      ctaDisabled = false;
+    } else {
+      ctaLabel = t(lang, 'play.runningManaged');
+      ctaDisabled = true;
+    }
   } else if (lifecycle.phase === 'RUNNING_EXTERNAL') {
     ctaLabel = t(lang, 'play.runningExternal');
     ctaDisabled = true;
@@ -239,6 +248,7 @@ export function derivePlayDockViewModel(params: {
   return {
     ctaLabel,
     ctaMode,
+    ctaVariant,
     ctaDisabled,
     statusText,
     footnoteLeft,
@@ -332,7 +342,11 @@ export function PlayDock({
   }, [confirmCloseOpen]);
 
   const handlePrimaryClick = () => {
-    if (vm.ctaDisabled) return;
+    if (vm.ctaDisabled || actionBusy) return;
+    if (vm.ctaMode === 'close-game') {
+      if (onRequestClose) setConfirmCloseOpen(true);
+      return;
+    }
     if (vm.ctaMode === 'select-folder') {
       void onSelectFolder?.();
       return;
@@ -600,24 +614,14 @@ export function PlayDock({
                 {t(lang, 'play.returnToGame')}
               </button>
             )}
-            {vm.showRequestClose && onRequestClose && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={actionBusy}
-                onClick={() => setConfirmCloseOpen(true)}
-              >
-                {t(lang, 'play.requestClose')}
-              </button>
-            )}
             <button
               type="button"
-              className="play-cta"
-              disabled={vm.ctaDisabled}
+              className={vm.ctaVariant === 'danger' ? 'play-cta danger' : 'play-cta'}
+              disabled={vm.ctaDisabled || (vm.ctaMode === 'close-game' && actionBusy)}
               onClick={handlePrimaryClick}
             >
               {vm.ctaLabel}
-              <span aria-hidden="true">↗</span>
+              <span aria-hidden="true">{vm.ctaMode === 'close-game' ? '✕' : '↗'}</span>
             </button>
           </div>
           <span className="dock-version">

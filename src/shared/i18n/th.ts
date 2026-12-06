@@ -30,6 +30,7 @@ export const th = {
   'play.selectFolder': 'เลือกโฟลเดอร์เกม',
   'play.updating': 'กำลังอัปเดต Launcher…',
   'play.returnToGame': 'กลับเข้าเกม',
+  'play.closeGame': 'ปิดเกม',
   'play.requestClose': 'ขอปิดเกมอย่างปลอดภัย',
   'play.closeConfirmTitle': 'ยืนยันการขอปิดเกมอย่างปลอดภัย',
   'play.closeConfirmBody':

@@ -302,7 +302,7 @@ try {
   assert.ok(!alertText.includes('Error invoking remote method'));
   assert.equal(await alertEl.getAttribute('data-error-code'), 'FV-SMOKE-001');
 
-  // Verify GameLifecycle push disables Play button and shows Return to Game & Request Close
+  // Verify GameLifecycle push turns Play CTA into red CLOSE GAME button (opening confirm modal) + shows Return to Game
   await app.evaluate(({BrowserWindow}) => {
     BrowserWindow.getAllWindows()[0].webContents.send('launcher:game-state', {
       revision: 42,
@@ -320,9 +320,14 @@ try {
       updatedAt: new Date().toISOString(),
     });
   });
-  await expect(window.getByRole('button', {name: /GAME RUNNING/})).toBeDisabled();
+  const closeCta = window.getByRole('button', {name: /CLOSE GAME/});
+  await expect(closeCta).toBeEnabled();
+  await expect(closeCta).toHaveClass(/danger/);
   await expect(window.getByRole('button', {name: 'Return to Game'})).toBeVisible();
-  await expect(window.getByRole('button', {name: 'Request Graceful Close'})).toBeVisible();
+  await closeCta.click();
+  await expect(window.getByRole('dialog')).toBeVisible();
+  await window.keyboard.press('Escape');
+  await expect(window.getByRole('dialog')).toBeHidden();
 
   // Restore IDLE -> Play re-enables automatically
   await app.evaluate(({BrowserWindow}) => {
