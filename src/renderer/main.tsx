@@ -3,6 +3,8 @@ import {createRoot} from 'react-dom/client';
 import type {Dashboard, LauncherApi} from '../shared/contracts';
 import './style.css';
 import {LAUNCHER_BACKGROUNDS, pickRandomBackgroundIndex} from './backgrounds';
+import frostveilCrest from './assets/frostveil-crest.png';
+import frostveilLogo from './assets/frostveil-logo.png';
 import {RuntimePanel} from './RuntimePanel';
 import {StoragePanel} from './StoragePanel';
 import {DownloadPanel} from './DownloadPanel';
@@ -62,6 +64,7 @@ function App() {
   useEffect(() => window.launcher.onManagementFixture(managementFixture => setData(prev => (prev ? {...prev, managementFixture} : prev))), []);
   useEffect(() => window.launcher.onGraphicsPack(graphicsPack => setData(prev => (prev ? {...prev, graphicsPack} : prev))), []);
   useEffect(() => window.launcher.onRuntimePreparation(runtimePreparation => setData(prev => (prev ? {...prev, runtimePreparation} : prev))), []);
+  useEffect(() => window.launcher.onServerStatus(serverStatus => setData(prev => (prev ? {...prev, serverStatus} : prev))), []);
 
   const bg = LAUNCHER_BACKGROUNDS[bgIndex] ?? LAUNCHER_BACKGROUNDS[0]!;
   const scan = data?.scan;
@@ -69,9 +72,14 @@ function App() {
   const graphicsState = data?.graphicsPack;
   const downloadsState = data?.productionDownloads;
   const updateState = data?.launcherUpdate;
+  const serverStatus = data?.serverStatus;
+  const metadataHealth = data?.metadataHealth;
   const clientFiles = scan?.files.filter(file => file.component === 'client' || file.component === 'configuration') ?? [];
   const clientMatch = clientFiles.length > 0 && clientFiles.every(file => file.status === 'LOCAL BASELINE MATCH');
   const refresh = () => act(() => window.launcher.scan());
+  const refreshServer = () => {
+    void window.launcher.checkServerStatus().then(next => setData(next)).catch(() => {});
+  };
   const cancelActive = () => {
     void window.launcher.cancelRuntime().catch(e => setError(e instanceof Error ? e.message : 'Cancel failed'));
   };
@@ -139,7 +147,9 @@ function App() {
       {/* Custom Frameless Top Bar */}
       <header className="topbar">
         <div className="topbar-left">
-          <span className="brand-crest">ᚠ</span>
+          <span className="brand-crest">
+            <img src={frostveilCrest} alt="Frostveil emblem" />
+          </span>
           <div className="brand-wordmark">
             <strong>FROSTVEIL</strong>
             <span>Skyrim Multiplayer RP</span>
@@ -160,6 +170,18 @@ function App() {
         </nav>
 
         <div className="topbar-right">
+          <button
+            className={`pill server-pill ${serverStatus?.state === 'online' ? 'online' : serverStatus?.state === 'offline' ? 'offline' : ''}`}
+            title="รีเฟรชสถานะเซิฟเวอร์"
+            onClick={refreshServer}
+          >
+            <span className="status-dot" aria-hidden="true" />
+            {serverStatus?.state === 'online'
+              ? `ONLINE · ${serverStatus.players ?? 0}/${serverStatus.maxPlayers ?? 0}`
+              : serverStatus?.state === 'offline'
+                ? 'SERVER OFFLINE'
+                : 'SERVER STATUS'}
+          </button>
           <span className="pill">STEAM · SE 1.6.1170</span>
           <button
             className="icon-btn"
@@ -219,8 +241,32 @@ function App() {
           <main className="home-stage">
             <div className="home-top">
               <span className="eyebrow">A WORLD TO CALL YOUR OWN</span>
-              <h1 className="home-title">FROSTVEIL</h1>
+              <h1 className="sr-only">FROSTVEIL</h1>
+              <img src={frostveilLogo} alt="Frostveil" className="home-logo" draggable={false} />
               <p className="home-subtitle">กลับสู่โลก Skyrim กับตัวละครและเรื่องราวของคุณ</p>
+              {updateAvailable && updateState && (
+                <div className="update-banner" role="status">
+                  <div>
+                    <strong>มีอัปเดต Launcher v{updateState.availableVersion} พร้อมใช้งาน</strong>
+                    <span>{updateState.state === 'downloaded' ? 'ดาวน์โหลดและตรวจสอบลายเซ็นเสร็จแล้ว' : 'อัปเดตที่ลงลายเซ็น Ed25519 จาก GitHub Releases'}</span>
+                  </div>
+                  <div className="update-banner-actions">
+                    {updateState.canDownload && (
+                      <button className="primary" disabled={busy} onClick={() => act(() => window.launcher.downloadUpdate())}>
+                        Download v{updateState.availableVersion}
+                      </button>
+                    )}
+                    {updateState.canInstall && (
+                      <button className="primary" disabled={busy} onClick={() => act(() => window.launcher.installUpdate())}>
+                        Restart &amp; Update
+                      </button>
+                    )}
+                    <button className="ghost-link" onClick={() => setTab('Updates')}>
+                      รายละเอียด
+                    </button>
+                  </div>
+                </div>
+              )}
               {error && (
                 <div className="error" role="alert">
                   {error}
@@ -229,6 +275,35 @@ function App() {
             </div>
 
             <div className="home-cards">
+              <section className="glass-card">
+                <div className="glass-card-head">
+                  <h3>Realm Status</h3>
+                  <button className="ghost-link" onClick={refreshServer}>
+                    Refresh
+                  </button>
+                </div>
+                <p className={serverStatus?.state === 'online' ? 'ok' : serverStatus?.state === 'offline' ? 'failure' : 'muted'}>
+                  {serverStatus?.state === 'online'
+                    ? `● ONLINE — ${serverStatus.name}`
+                    : serverStatus?.state === 'offline'
+                      ? `● OFFLINE — ${serverStatus.error ?? 'ยังไม่เปิดให้บริการ'}`
+                      : '● NOT TESTED — กด Refresh เพื่อตรวจสถานะเซิฟเวอร์'}
+                </p>
+                <div className="chip-row">
+                  <span className={`chip ${serverStatus?.state === 'online' ? 'ready' : ''}`}>
+                    {serverStatus?.state === 'online'
+                      ? `Players ${serverStatus.players ?? 0} / ${serverStatus.maxPlayers ?? 0}`
+                      : 'Players —'}
+                  </span>
+                  <span className="chip">
+                    {serverStatus?.pingMs ? `Ping ${serverStatus.pingMs} ms` : 'Ping —'}
+                  </span>
+                  <span className="chip">
+                    {serverStatus ? `${serverStatus.host}:${serverStatus.gamePort}` : '127.0.0.1:7777'}
+                  </span>
+                </div>
+              </section>
+
               <section className="glass-card">
                 <div className="glass-card-head">
                   <h3>Installation Readiness</h3>
@@ -261,12 +336,10 @@ function App() {
 
               <section className="glass-card">
                 <div className="glass-card-head">
-                  <h3>World &amp; Server Pack</h3>
-                  {updateAvailable && (
-                    <button className="ghost-link" onClick={() => setTab('Updates')}>
-                      อัปเดต v{updateState?.availableVersion}
-                    </button>
-                  )}
+                  <h3>World Pack &amp; Notes</h3>
+                  <button className="ghost-link" onClick={() => setTab('Updates')}>
+                    {updateAvailable ? `อัปเดต v${updateState?.availableVersion}` : 'Patch Notes'}
+                  </button>
                 </div>
                 <p className={graphicsState?.installed ? 'ok' : 'muted'}>
                   {graphicsState?.installed
@@ -275,8 +348,11 @@ function App() {
                 </p>
                 <p className={downloadsState?.installed ? 'ok' : 'muted'}>
                   {downloadsState?.installed
-                    ? '✓ Signed server pack verified'
+                    ? '✓ Signed server pack · Fast Warm Play ready'
                     : 'รองรับการปรับเวอร์ชัน Steam 1.6.1170 และคืนค่าเกมเดิม'}
+                </p>
+                <p className="muted" style={{fontSize: '11px', marginTop: '6px'}}>
+                  v{data?.version ?? '0.1.35'}: Live Realm Status · Frostveil Official Emblem · Fast Warm Cache
                 </p>
               </section>
             </div>
@@ -325,7 +401,7 @@ function App() {
                 {busy ? 'WORKING…' : 'PLAY SKYRIM RP'}
                 <span aria-hidden="true">↗</span>
               </button>
-              <span className="dock-version">Launcher v{data?.version ?? '0.1.34'} · Signed Distribution</span>
+              <span className="dock-version">Launcher v{data?.version ?? '0.1.35'} · Signed Distribution</span>
             </div>
           </section>
         </>
@@ -579,7 +655,20 @@ function App() {
               <p>
                 Optional SkyrimSELauncher.exe: {scan?.nativeLauncherAvailable ? 'Detected' : 'Not detected — SKSE launch path used'}
               </p>
-              <p>Server connectivity: NOT TESTED</p>
+              <p>
+                Server status:{' '}
+                {serverStatus?.state === 'online'
+                  ? `ONLINE (${serverStatus.players ?? 0}/${serverStatus.maxPlayers ?? 0} · ${serverStatus.pingMs ?? '—'} ms · ${serverStatus.host}:${serverStatus.gamePort})`
+                  : serverStatus?.state === 'offline'
+                    ? `OFFLINE (${serverStatus.host}:${serverStatus.gamePort})`
+                    : 'NOT TESTED'}
+              </p>
+              <p className={metadataHealth?.runtimeStatus === 'ok' ? 'ok' : metadataHealth?.runtimeStatus === 'unknown' ? 'muted' : 'failure'}>
+                Signed runtime policy expiry:{' '}
+                {metadataHealth?.runtimeExpiresAt
+                  ? `${metadataHealth.runtimeExpiresAt} (${metadataHealth.runtimeHoursRemaining ?? 0}h remaining · ${metadataHealth.runtimeStatus.toUpperCase()})`
+                  : 'Unknown'}
+              </p>
               <p>Installation scans are read-only. Applying a reviewed plan requires confirmation.</p>
               {scan?.errors.map(e => (
                 <p className="failure" key={e}>

@@ -18,6 +18,7 @@ import {discoverSteam} from './discovery';
 import {fileVersion,steamRoots,gameRunning,startSkse} from './windows';
 import {createBackup} from './backup';
 import {inspectStorage,cleanStorageCache,resolveStorageDirectory} from './storage';
+import {defaultServerEndpoint,initialServerStatus,inspectBundledMetadataHealth,probeServerStatus} from './server-status';
 import {GameLauncher} from './launch';
 import {authorize,validateSettings} from './authorization';
 import {contained,relativePath,safeDirectory,safeFile,noLinks,checkExistingAncestors} from './files';
@@ -46,13 +47,14 @@ async function start(){
  let profile:Profile=JSON.parse((await fs.readFile(profileFile,'utf8')).replace(/^\uFEFF/,''));
  let settings:Settings={directory:fixture?path.join(fixture,'game'):'',channel:'stable'};
  try{settings=validateSettings(JSON.parse(await fs.readFile(settingsPath,'utf8')));}catch{/* first start or invalid local settings: safe defaults */}
- const state:Dashboard={version:app.getVersion(),settings,scan:null,backup:null,updates:updateState(settings.channel),server:'NOT TESTED',events:[]};
+ const bundledRuntimePolicy=path.join(__dirname,'../assets/runtime-1170.json');
+ const state:Dashboard={version:app.getVersion(),settings,scan:null,backup:null,updates:updateState(settings.channel),server:'NOT TESTED',serverStatus:initialServerStatus(defaultServerEndpoint),metadataHealth:await inspectBundledMetadataHealth(bundledRuntimePolicy),events:[]};
  const mainPlay=!smoke&&process.argv.includes('--main-play-7777')?{
   candidateRoot:path.join(path.dirname(storage),'FrostveilWorkflow','private-candidates','launcher-v2-p0'),
   skyMpRoot:path.join(app.getPath('home'),'OneDrive','Desktop','skyrim-rp','skymp'),
   launcherVersion:app.getVersion(),
  }:undefined;
- const runtimePreparation=new RuntimePreparation(storage,path.join(__dirname,'../assets/runtime-1170.json'),path.join(app.getPath('documents'),'My Games','Skyrim Special Edition'),mainPlay);state.runtimePreparation=runtimePreparation.snapshot();
+ const runtimePreparation=new RuntimePreparation(storage,bundledRuntimePolicy,path.join(app.getPath('documents'),'My Games','Skyrim Special Edition'),mainPlay);state.runtimePreparation=runtimePreparation.snapshot();
  const downloads=new ProductionDownloads(storage,app.getVersion(),undefined,undefined,fixture?async()=>false:gameRunning);state.productionDownloads=downloads.snapshot();
  const graphicsPack=new GraphicsPackService(storage);state.graphicsPack=graphicsPack.snapshot();
  const writeLocal=async(file:string,data:unknown)=>{try{await noLinks(file);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}await fs.writeFile(file,JSON.stringify(data,null,2));};
@@ -119,8 +121,15 @@ async function start(){
  state.modpack=modpack.snapshot();
  state.launcherUpdate=updater.snapshot();
  Menu.setApplicationMenu(null);
- const window=new BrowserWindow({width:1180,height:720,minWidth:980,minHeight:640,show:true,frame:false,autoHideMenuBar:true,backgroundColor:'#090c12',title:'Frostveil Launcher',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
+ const window=new BrowserWindow({width:1180,height:720,minWidth:980,minHeight:640,show:true,frame:false,autoHideMenuBar:true,backgroundColor:'#090c12',title:'Frostveil Launcher',icon:path.join(__dirname,'../assets/icon.png'),webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
  window.setMenuBarVisibility(false);
+ const refreshServerStatus=async()=>{
+  if(smoke||fixture)return;
+  const next=await probeServerStatus(defaultServerEndpoint);
+  state.serverStatus=next;
+  if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:server-status-state',next);
+ };
+ const statusTimer=!smoke&&!fixture?setInterval(()=>{void refreshServerStatus();},30000):undefined;
  const unsubscribeRuntime=runtimePreparation.subscribe(snapshot=>{state.runtimePreparation=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:runtime-preparation-state',snapshot);});
  const unsubscribeDownloads=downloads.subscribe(snapshot=>{state.productionDownloads=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:production-downloads-state',snapshot);});
  const unsubscribeGraphicsPack=graphicsPack.subscribe(snapshot=>{state.graphicsPack=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:graphics-pack-state',snapshot);});
@@ -129,17 +138,17 @@ async function start(){
  const unsubscribeDistribution=distribution.subscribe(snapshot=>{state.distribution=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:distribution-state',snapshot);});
  const unsubscribeManagement=management.subscribe(snapshot=>{state.management=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:management-state',snapshot);});
  const unsubscribeInstaller=installer.subscribe(snapshot=>{state.installer=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:installer-state',snapshot);});
- window.once('closed',()=>{unsubscribeRuntime();runtimePreparation.cancel();unsubscribeGraphicsPack();unsubscribeDownloads();downloads.dispose();unsubscribeManagement();management.dispose();unsubscribeDistribution();distribution.dispose();unsubscribeInstaller();installer.dispose();unsubscribeUpdate();unsubscribePack();modpack.dispose();updater.dispose();});
+ window.once('closed',()=>{if(statusTimer)clearInterval(statusTimer);unsubscribeRuntime();runtimePreparation.cancel();unsubscribeGraphicsPack();unsubscribeDownloads();downloads.dispose();unsubscribeManagement();management.dispose();unsubscribeDistribution();distribution.dispose();unsubscribeInstaller();installer.dispose();unsubscribeUpdate();unsubscribePack();modpack.dispose();updater.dispose();});
  window.webContents.setWindowOpenHandler(()=>({action:'deny'}));
  window.webContents.on('will-navigate',(event,url)=>{if(url!=='app://launcher/index.html')event.preventDefault();});
  window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
  window.webContents.session.setPermissionCheckHandler(()=>false);
  window.webContents.on('will-attach-webview',event=>event.preventDefault());
- const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','inspect-storage','clean-storage','minimize-window','close-window','play']);
+ const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','inspect-storage','clean-storage','server-status','minimize-window','close-window','play']);
  const handler=(name:string,fn:(arg:unknown)=>Promise<void>)=>ipcMain.handle('launcher:'+name,async(event,arg)=>{
   if(event.sender!==window.webContents||!authorize(event.senderFrame?.url??'',event.senderFrame===window.webContents.mainFrame))throw Error('Unauthorized IPC sender');
   if(mainPlay&&!mainPlayActions.has(name))throw Error('ใช้ปุ่มตรวจ เตรียมเกม Play หรือคืนค่าในโหมดเซิร์ฟเวอร์หลัก');
-  if(name==='status'||name==='minimize-window'||name==='close-window'||name==='cancel-runtime'||name==='cancel-server-files'||name==='cancel-graphics-pack'||name==='cancel-management'||name==='cancel-distribution'||name==='cancel-modpack'||name==='cancel-installer-sandbox'){await fn(arg);return structuredClone(state);}
+  if(name==='status'||name==='server-status'||name==='minimize-window'||name==='close-window'||name==='check-update'||name==='download-update'||name==='defer-update'||name==='cancel-runtime'||name==='cancel-server-files'||name==='cancel-graphics-pack'||name==='cancel-management'||name==='cancel-distribution'||name==='cancel-modpack'||name==='cancel-installer-sandbox'){try{await fn(arg);return structuredClone(state);}catch(error){const message=error instanceof Error?error.message:'Operation failed';await log(message);throw Error(message);}}
   if(busy)throw Error('Another operation is in progress');busy=true;
   try{await fn(arg);return structuredClone(state);}catch(error){const message=error instanceof Error?error.message:'Operation failed';await log(message);throw Error(message);}finally{busy=false;}
  });
@@ -151,6 +160,7 @@ async function start(){
  handler('restore-runtime',async arg=>{noArgument(arg);const d=runtimeDirectories();await runtimePreparation.restore(d.game,d.config);await scan();});
  handler('cancel-runtime',async arg=>{noArgument(arg);runtimePreparation.cancel();graphicsPreparation?.abort(Error('Runtime preparation cancelled'));graphicsPack.cancel();downloads.cancel();});
  handler('inspect-storage',async arg=>{noArgument(arg);state.storage=await inspectStorage(storage,state.storage?.lastCleanup);});
+ handler('server-status',async arg=>{noArgument(arg);await refreshServerStatus();});
  handler('clean-storage',async arg=>{if(smoke)throw Error('Storage cleanup is disabled in fixture smoke');state.storage=await cleanStorageCache(storage,fixture?async()=>false:gameRunning,arg);const cleanup=state.storage.lastCleanup;await log(`Cleaned launcher cache: freed ${((cleanup?.freedBytes??0)/1024/1024).toFixed(1)} MiB (${cleanup?.removedFiles??0} files); Restore backups preserved`);});
  handler('minimize-window',async arg=>{noArgument(arg);if(!window.isDestroyed())window.minimize();});
  handler('close-window',async arg=>{noArgument(arg);if(!window.isDestroyed())window.close();});
@@ -214,6 +224,7 @@ async function start(){
  app.on('second-instance',()=>{window.show();if(window.isMinimized())window.restore();window.focus();});
  window.once('ready-to-show',()=>{window.show();});
  await window.loadURL('app://launcher/index.html');window.show();window.focus();
+ if(!fixture&&!smoke)void refreshServerStatus();
  if(!fixture&&!mainPlay)void updater.check();
  app.on('window-all-closed',()=>app.quit());
 }

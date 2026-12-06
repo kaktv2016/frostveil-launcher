@@ -1,10 +1,12 @@
 export type Channel='stable'|'beta';
-export interface Dashboard {runtimePreparation?:import('./runtime-contracts').RuntimePreparationState;storage?:import('./storage-contracts').StorageSummary;}
+export interface Dashboard {runtimePreparation?:import('./runtime-contracts').RuntimePreparationState;storage?:import('./storage-contracts').StorageSummary;serverStatus?:import('./server-contracts').ServerLiveStatus;metadataHealth?:import('./server-contracts').MetadataHealth;}
 export interface LauncherApi {
  inspectRuntime():Promise<Dashboard>;verifyRuntime():Promise<Dashboard>;prepareRuntime():Promise<Dashboard>;restoreRuntime():Promise<Dashboard>;cancelRuntime():Promise<Dashboard>;
  inspectStorage():Promise<Dashboard>;cleanStorage(categories?:import('./storage-contracts').CleanableStorageCategoryId[]):Promise<Dashboard>;
+ checkServerStatus():Promise<Dashboard>;
  minimizeWindow():Promise<Dashboard>;closeWindow():Promise<Dashboard>;
  onRuntimePreparation(listener:(state:import('./runtime-contracts').RuntimePreparationState)=>void):()=>void;
+ onServerStatus(listener:(state:import('./server-contracts').ServerLiveStatus)=>void):()=>void;
 }
 export type FileStatus='LOCAL BASELINE MATCH'|'MISSING'|'DIFFERENT'|'UNVERIFIED';
 export interface BaselineFile {path:string;size:number;sha256:string;component:'game'|'skse'|'client'|'configuration';}

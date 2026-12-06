@@ -1,6 +1,6 @@
 {
   "name": "skyrim-rp-launcher",
-  "version": "0.1.34",
+  "version": "0.1.35",
   "private": true,
   "description": "Frostveil Skyrim Multiplayer RP Launcher",
   "author": "Skyrim RP project",
@@ -13,7 +13,9 @@
     "start": "electron .",
     "package:dir": "npm run build && electron-builder --win dir --publish never",
     "package:nsis": "npm run build && electron-builder --win nsis --publish never",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "check:metadata": "node scripts/renew-metadata.mjs --check",
+    "renew:metadata": "node scripts/renew-metadata.mjs --renew"
   },
   "dependencies": {
     "builder-util-runtime": "9.7.0",
@@ -52,6 +54,7 @@
     ],
     "asar": true,
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         "nsis"
       ],
@@ -61,6 +64,9 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
       "include": "build/installer.nsh"
     },
     "publish": {
