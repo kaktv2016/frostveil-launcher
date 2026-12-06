@@ -259,12 +259,14 @@ test('C03: End-to-end CAS runtime lifecycle — clean install, migration reuse, 
     assert.equal(repairOutcome.result.bytesDownloaded, 0, 'Expected repair to reuse verified local CAS cache');
     assert.equal(await fs.readFile(path.join(cleanGameDir, 'Data/Platform/UI/frostveil-config.txt'), 'utf8'), v2Config);
 
-    // 5. Interrupted apply recovery: simulate half-committed transaction journal on disk
+    // 5. Interrupted apply recovery: simulate half-committed transaction journal on disk (replace + add + remove)
     const txDir = path.join(coordinator.casCacheDir, 'transactions');
     const backupFile = path.join(coordinator.casCacheDir, 'backups', 'sim-tx', 'frostveil-config.txt');
+    const removedBackup = path.join(coordinator.casCacheDir, 'backups', 'sim-tx', 'removed-file.txt');
     await fs.mkdir(txDir, {recursive: true});
     await fs.mkdir(path.dirname(backupFile), {recursive: true});
     await fs.writeFile(backupFile, v2Config);
+    await fs.writeFile(removedBackup, 'RECOVERED-AFTER-REMOVAL');
     await fs.writeFile(path.join(cleanGameDir, 'Data/Platform/UI/frostveil-config.txt'), 'HALF-WRITTEN-V3');
     await fs.writeFile(path.join(cleanGameDir, 'Data/Frostveil/orphan-added.txt'), 'ORPHAN');
     const fakeJournal: CasTransactionJournal = {
@@ -288,6 +290,12 @@ test('C03: End-to-end CAS runtime lifecycle — clean install, migration reuse, 
           relPath: 'Data/Frostveil/orphan-added.txt',
           destAbs: path.join(cleanGameDir, 'Data/Frostveil/orphan-added.txt'),
         },
+        {
+          kind: 'remove',
+          relPath: 'Data/Frostveil/removed-file.txt',
+          destAbs: path.join(cleanGameDir, 'Data/Frostveil/removed-file.txt'),
+          backupAbs: removedBackup,
+        },
       ],
       manifestPayload: {
         schemaVersion: 1,
@@ -307,7 +315,11 @@ test('C03: End-to-end CAS runtime lifecycle — clean install, migration reuse, 
     const rec = await coordinator.recoverOnStartup();
     assert.equal(rec.transactions.recoveredCount, 1);
     assert.equal(await fs.readFile(path.join(cleanGameDir, 'Data/Platform/UI/frostveil-config.txt'), 'utf8'), v2Config);
+    assert.equal(await fs.readFile(path.join(cleanGameDir, 'Data/Frostveil/removed-file.txt'), 'utf8'), 'RECOVERED-AFTER-REMOVAL');
+    await fs.unlink(path.join(cleanGameDir, 'Data/Frostveil/removed-file.txt'));
     await assert.rejects(() => fs.stat(path.join(cleanGameDir, 'Data/Frostveil/orphan-added.txt')));
+    // Verify dedicated preDownloadManager is isolated from foreground downloadManager
+    assert.notEqual(coordinator.preDownloadManager, dm);
 
     // 6. Tampered manifest MUST throw with ZERO fallback to legacy!
     serveTampered = true;

@@ -1201,11 +1201,18 @@ export class ResumableDownloadManager {
     // Open `.part` file: truncate on 200, keep existing prefix on 206
     const openFlags = state.offset === 0 ? 'w' : 'r+';
     const fileHandle = await fs.open(partPath, openFlags, 0o600);
-    if (state.offset === 0) {
-      await fileHandle.truncate(0);
+    try {
+      if (state.offset === 0) {
+        await fileHandle.truncate(0);
+      }
+      await fileHandle.sync();
+      await persistMeta();
+    } catch (initErr) {
+      await fileHandle.close().catch(() => {});
+      req.destroy();
+      res.destroy();
+      throw initErr;
     }
-    await fileHandle.sync();
-    await persistMeta();
 
     // Fresh per-attempt throttle instance that inherits current limit from control.throttle
     const attemptThrottle = new TokenBucketThrottle(control.throttle.getLimit());
@@ -1257,7 +1264,19 @@ export class ResumableDownloadManager {
     req.on('error', (err) => {
       if (!attemptThrottle.destroyed) attemptThrottle.destroy(err);
     });
-    res.pipe(attemptThrottle);
+    if (control.cancelled) {
+      abortReason = 'cancel';
+      req.destroy();
+      res.destroy();
+      attemptThrottle.destroy();
+    } else if (control.paused) {
+      abortReason = control.detached ? 'detach' : 'pause';
+      req.destroy();
+      res.destroy();
+      attemptThrottle.destroy();
+    } else {
+      res.pipe(attemptThrottle);
+    }
 
     let lastMetaBytes = state.offset;
     let lastMetaTime = Date.now();

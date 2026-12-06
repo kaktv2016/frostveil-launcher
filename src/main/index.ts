@@ -987,6 +987,7 @@ async function start() {
       graphicsPack.setMaxBytesPerSecond(bps);
       downloads.setMaxBytesPerSecond(bps);
       downloadManager.setBandwidthLimit(bps);
+      casCoordinator.setBandwidthLimit(bps);
     }
     if (settings.startWithWindows !== prevStartWithWindows) {
       applyStartWithWindows(Boolean(settings.startWithWindows), app.isPackaged, smoke || !!fixture || isDisposableUpdateTest);
@@ -1022,10 +1023,12 @@ async function start() {
   });
   handler('pause-download', async arg => {
     noArgument(arg);
-    downloadManager.pause();
+    await downloadManager.pause();
     graphicsPack.pause();
     downloads.pause();
-    await preDownload.pause();
+    if (preDownload.getState().phase === 'downloading') {
+      await preDownload.pause();
+    }
     state.graphicsPack = graphicsPack.snapshot();
     state.productionDownloads = downloads.snapshot();
     state.preDownload = preDownload.getState();
@@ -1035,7 +1038,9 @@ async function start() {
     downloadManager.resume();
     graphicsPack.resume();
     downloads.resume();
-    await preDownload.resume();
+    if (preDownload.getState().phase === 'paused') {
+      await preDownload.resume();
+    }
     state.graphicsPack = graphicsPack.snapshot();
     state.productionDownloads = downloads.snapshot();
     state.preDownload = preDownload.getState();

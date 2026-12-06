@@ -27,10 +27,15 @@ export interface FocusTrapProps {
  * Accessible keyboard focus trap for modal/confirmation dialogs:
  * - Cycles Tab / Shift+Tab strictly within the dialog container.
  * - Moves focus into the dialog on open and restores focus to the triggering element on close.
- * - Invokes optional Escape handler when safe dismissal is allowed.
+ * - Stores callbacks in refs so parent re-renders never tear down the trap or yank focus.
  */
 export function FocusTrap({active, onEscape, initialFocusRef, children, className}: FocusTrapProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const onEscapeRef = useRef(onEscape);
+  const initialFocusTargetRef = useRef(initialFocusRef);
+
+  onEscapeRef.current = onEscape;
+  initialFocusTargetRef.current = initialFocusRef;
 
   useEffect(() => {
     if (!active) return;
@@ -38,8 +43,9 @@ export function FocusTrap({active, onEscape, initialFocusRef, children, classNam
     const container = containerRef.current;
 
     const focusInitial = () => {
-      if (initialFocusRef?.current) {
-        initialFocusRef.current.focus();
+      const explicitTarget = initialFocusTargetRef.current?.current;
+      if (explicitTarget) {
+        explicitTarget.focus();
         return;
       }
       if (container) {
@@ -56,10 +62,10 @@ export function FocusTrap({active, onEscape, initialFocusRef, children, classNam
     const rafId = window.requestAnimationFrame(focusInitial);
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && onEscape) {
+      if (event.key === 'Escape' && onEscapeRef.current) {
         event.preventDefault();
         event.stopPropagation();
-        onEscape();
+        onEscapeRef.current();
         return;
       }
       if (event.key !== 'Tab' || !container) return;
@@ -96,7 +102,7 @@ export function FocusTrap({active, onEscape, initialFocusRef, children, classNam
         previousFocus.focus();
       }
     };
-  }, [active, onEscape, initialFocusRef]);
+  }, [active]);
 
   return (
     <div ref={containerRef} tabIndex={-1} className={className}>

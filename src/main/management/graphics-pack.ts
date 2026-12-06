@@ -1661,12 +1661,20 @@ export class GraphicsPackService {
         }
       }
 
-      await this.activatePlugins(manifest, orderDirectory);
-      await this.enforceSkyrimPrefs();
+      this.committing = true;
+      try {
+        this.update({ pausable: false, cancellable: false });
+        await this.activatePlugins(manifest, orderDirectory);
+        await this.enforceSkyrimPrefs();
+      } finally {
+        this.committing = false;
+      }
 
       this.update({
         phase: 'complete',
         installed: true,
+        pausable: false,
+        cancellable: false,
         version: manifest.version,
         availableVersion: manifest.version,
         message: `✓ Graphics & Anti-Cheat Integrity v${manifest.version} verified (100% match)`,
@@ -1697,11 +1705,19 @@ export class GraphicsPackService {
         if (!check.valid) {
           throw new Error(`Integrity verification failed after patch: ${check.mismatched.slice(0, 5).join(', ')}`);
         }
-        await this.activatePlugins(manifest, orderDirectory);
-        await this.enforceSkyrimPrefs();
+        this.committing = true;
+        try {
+          this.update({ pausable: false, cancellable: false });
+          await this.activatePlugins(manifest, orderDirectory);
+          await this.enforceSkyrimPrefs();
+        } finally {
+          this.committing = false;
+        }
         this.update({
           phase: 'complete',
           installed: true,
+          pausable: false,
+          cancellable: false,
           version: manifest.version,
           availableVersion: manifest.version,
           message: `✓ Graphics & Anti-Cheat Pack v${manifest.version} verified & active!`,
@@ -1962,13 +1978,20 @@ export class GraphicsPackService {
 
       await walk(stagingDir, '');
 
-      // Atomic commit from verified staging to game directory.
-      for (const file of stagedFiles) {
-        const dest = path.resolve(gameDirectory, ...file.rel.split('/'));
-        if (!contained(gameDirectory, dest)) {
-          throw new Error(`Target path escapes game directory: ${file.rel}`);
+      // Atomic commit from verified staging to game directory (non-cancellable).
+      const prevCommitting = this.committing;
+      this.committing = true;
+      this.update({ pausable: false, cancellable: false });
+      try {
+        for (const file of stagedFiles) {
+          const dest = path.resolve(gameDirectory, ...file.rel.split('/'));
+          if (!contained(gameDirectory, dest)) {
+            throw new Error(`Target path escapes game directory: ${file.rel}`);
+          }
+          await this.commitStagedFile(file.full, dest);
         }
-        await this.commitStagedFile(file.full, dest, signal);
+      } finally {
+        this.committing = prevCommitting;
       }
     } finally {
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});

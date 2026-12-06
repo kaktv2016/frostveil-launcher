@@ -74,7 +74,9 @@ export async function createUpdater(fixture:boolean):Promise<LauncherUpdateServi
  }catch{/* Missing metadata/certificate/NSIS marker is an explicit safe capability limit. */}
  const userData=app.getPath('userData');
  const isDisposableTest=source.mode==='disposable-test';
- const allowDevBuildAhead=!isDisposableTest&&(!app.isPackaged||trustedPublisherNames.length===0);
+ // Packaged retail builds remain strictly fail-closed on version downgrade; only unpackaged dev builds
+ // (or explicitly opted-in local dev candidates) classify ahead-of-release as informational up-to-date.
+ const allowDevBuildAhead=!isDisposableTest&&(!app.isPackaged||process.env.FROSTVEIL_LOCAL_DEV_BUILD==='1');
  return new LauncherUpdateService(
   new NsisEngine(trustedPublisherNames,{
    source,

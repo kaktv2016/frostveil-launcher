@@ -332,20 +332,6 @@ export function PlayDock({
     setActionFeedback(null);
   }, [lifecycle.phase, lifecycle.revision]);
 
-  // Accessible Escape-to-cancel & initial focus for the graceful close confirmation modal
-  useEffect(() => {
-    if (!confirmCloseOpen) return;
-    cancelBtnRef.current?.focus();
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setConfirmCloseOpen(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [confirmCloseOpen]);
-
   const handlePrimaryClick = () => {
     if (vm.ctaDisabled || actionBusy) return;
     if (vm.ctaMode === 'close-game') {

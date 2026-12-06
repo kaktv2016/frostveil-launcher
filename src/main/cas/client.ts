@@ -550,6 +550,7 @@ export class CasClient {
       }
       if (!journal || journal.schemaVersion !== 1 || !journal.txId) continue;
 
+      let hadRestoreFailure = false;
       if (journal.state === 'committing' && journal.targetRoot && Array.isArray(journal.committedActions)) {
         await this.assertGameIdle();
         const targetRoot = path.resolve(journal.targetRoot);
@@ -558,15 +559,28 @@ export class CasClient {
           const destAbs = path.resolve(act.destAbs);
           if (!contained(targetRoot, destAbs)) continue;
           if (act.kind === 'add') {
-            await fs.unlink(destAbs).catch(() => {});
-            report.removedFiles.push(act.relPath);
-          } else if (act.backupAbs) {
             try {
-              await noLinks(act.backupAbs);
-              await copyFileAtomicDurable(act.backupAbs, destAbs);
+              await noLinks(path.dirname(destAbs));
+              await noLinks(destAbs);
+              await fs.unlink(destAbs);
+              report.removedFiles.push(act.relPath);
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+                hadRestoreFailure = true;
+              }
+            }
+          } else if (act.backupAbs) {
+            const backupResolved = path.resolve(act.backupAbs);
+            if (!contained(this.backupsDir, backupResolved)) {
+              hadRestoreFailure = true;
+              continue;
+            }
+            try {
+              await noLinks(backupResolved);
+              await copyFileAtomicDurable(backupResolved, destAbs);
               report.restoredFiles.push(act.relPath);
             } catch {
-              /* retain backup on disk if restore fails */
+              hadRestoreFailure = true;
             }
           }
         }
@@ -575,13 +589,20 @@ export class CasClient {
         report.recoveredCount++;
       }
 
+      const fallbackStageDir = path.resolve(this.stagingDir, journal.txId);
       const stageDir =
-        journal.stagingRoot && contained(this.stagingDir, journal.stagingRoot)
-          ? journal.stagingRoot
-          : path.join(this.stagingDir, journal.txId);
-      await fs.rm(stageDir, {recursive: true, force: true}).catch(() => {});
-      await fs.unlink(txPath).catch(() => {});
-      report.cleanedTransactions.push(journal.txId);
+        journal.stagingRoot && contained(this.stagingDir, path.resolve(journal.stagingRoot))
+          ? path.resolve(journal.stagingRoot)
+          : contained(this.stagingDir, fallbackStageDir)
+            ? fallbackStageDir
+            : null;
+      if (stageDir) {
+        await fs.rm(stageDir, {recursive: true, force: true}).catch(() => {});
+      }
+      if (!hadRestoreFailure) {
+        await fs.unlink(txPath).catch(() => {});
+        report.cleanedTransactions.push(journal.txId);
+      }
     }
 
     return report;
@@ -1163,7 +1184,10 @@ export class CasClient {
         const destAbs = path.join(targetRoot, ...rem.path.split('/'));
         const backupAbs = removalBackups.get(rem.path)!;
         await fs.unlink(destAbs);
-        committedActions.push({ kind: 'remove', relPath: rem.path, destAbs, backupAbs });
+        const removedEntry = { kind: 'remove' as const, relPath: rem.path, destAbs, backupAbs };
+        committedActions.push(removedEntry);
+        journal.committedActions.push(removedEntry);
+        await durableWriteJson(txJournalPath, journal);
       }
 
       // 4. Persist committed state, ledger, active release, rollback manifest, and stat cache

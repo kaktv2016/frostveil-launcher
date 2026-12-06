@@ -234,13 +234,23 @@ test('C01: Updater 30s throttle updates transient error feedback without masking
   await transientSvc.check();
   assert.match(transientSvc.snapshot().message, /wait briefly before checking again/i);
 
-  // Security failure MUST NOT be overwritten by throttle feedback
-  nextErr = Object.assign(Error('bad sig'), {code: 'ERR_UPDATER_INVALID_SIGNATURE'});
-  currentNow += 35_000;
-  await transientSvc.check();
-  assert.equal(transientSvc.snapshot().publisherTrust, 'rejected');
-  const secMsg = transientSvc.snapshot().message;
-  currentNow += 5_000;
-  await transientSvc.check();
-  assert.equal(transientSvc.snapshot().message, secMsg);
+  // Security failures MUST set publisherTrust='rejected' and NEVER be overwritten by throttle feedback
+  const securityCodes = [
+    'ERR_UPDATER_INVALID_SIGNATURE',
+    'ERR_UPDATER_REVOKED_KEY',
+    'ERR_UPDATER_EXPIRED_KEY',
+    'ERR_UPDATER_UNKNOWN_PUBLISHER',
+    'ERR_UPDATER_INSTALLER_REPLACED',
+    'ERR_UPDATER_DOWNGRADE',
+  ];
+  for (const code of securityCodes) {
+    nextErr = Object.assign(Error(`security failure ${code}`), {code});
+    currentNow += 35_000;
+    await transientSvc.check();
+    assert.equal(transientSvc.snapshot().publisherTrust, 'rejected', `Expected rejected for ${code}`);
+    const secMsg = transientSvc.snapshot().message;
+    currentNow += 5_000;
+    await transientSvc.check();
+    assert.equal(transientSvc.snapshot().message, secMsg, `30s throttle must not mask ${code}`);
+  }
 });

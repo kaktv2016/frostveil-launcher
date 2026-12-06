@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type {OperationProgress} from '../../shared/lifecycle';
-import type {ResumableDownloadManager} from '../download-manager';
+import {ResumableDownloadManager} from '../download-manager';
 import {CasClient, gcCasCache, type CasApplyResult, type CasGcReport, type CasRecoveryReport, type CasSyncPlan} from './client';
 import {
   CasAvailabilityError,
@@ -50,6 +50,7 @@ export class CasRuntimeCoordinator {
   readonly casCacheDir: string;
   readonly preDownloadDir: string;
   readonly client: CasClient;
+  readonly preDownloadManager: ResumableDownloadManager;
   readonly preDownload: CasPreDownloadService;
 
   constructor(private readonly options: CasRuntimeCoordinatorOptions) {
@@ -70,6 +71,13 @@ export class CasRuntimeCoordinator {
       onProgress: options.onProgress,
     });
 
+    // Dedicated ResumableDownloadManager for pre-download staging so detaching/pausing
+    // background pre-downloads NEVER aborts or detaches an active foreground CasClient.sync().
+    this.preDownloadManager = new ResumableDownloadManager({
+      limitBytesPerSec: options.downloadManager.getBandwidthLimit(),
+      allowLoopbackHttp: cfg.allowLoopbackHttp,
+    });
+
     this.preDownload = new CasPreDownloadService({
       preDownloadDir: this.preDownloadDir,
       casCacheDir: this.casCacheDir,
@@ -78,7 +86,7 @@ export class CasRuntimeCoordinator {
       currentLauncherVersion: options.currentLauncherVersion,
       revokedReleaseIds: cfg.revokedReleaseIds,
       expectedChannel: 'predownload',
-      downloadManager: options.downloadManager,
+      downloadManager: this.preDownloadManager,
       downloadOptions: {allowLoopbackHttp: cfg.allowLoopbackHttp},
       isGameRunning: options.isGameRunning,
       nowMs: options.nowMs,
@@ -92,6 +100,10 @@ export class CasRuntimeCoordinator {
               })
           : undefined,
     });
+  }
+
+  setBandwidthLimit(bytesPerSecond: number): void {
+    this.preDownloadManager.setBandwidthLimit(bytesPerSecond);
   }
 
   get config(): CasDistributionConfig {

@@ -161,14 +161,9 @@ function LauncherShell({
     setActiveError(prev => (prev?.error.severity === 'security' ? prev : null));
   }, []);
 
-  // Non-conflicting keyboard shortcuts: Ctrl+1..5 for tabs, Escape for confirm dialog
+  // Non-conflicting keyboard shortcuts: Ctrl+1..5 for tabs (modal Escape is owned by FocusTrap)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && offlineConfirmOpen) {
-        event.preventDefault();
-        setOfflineConfirmOpen(false);
-        return;
-      }
       if (event.ctrlKey && !event.altKey && !event.shiftKey) {
         const idx = Number(event.key) - 1;
         if (idx >= 0 && idx < TABS.length) {
@@ -181,7 +176,7 @@ function LauncherShell({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [offlineConfirmOpen, switchTab]);
+  }, [switchTab]);
 
   const bg = LAUNCHER_BACKGROUNDS[bgIndex] ?? LAUNCHER_BACKGROUNDS[0]!;
   const scan = data?.scan;
@@ -551,8 +546,12 @@ function LauncherShell({
                 onSelectFolder={() => act(() => window.launcher.chooseDirectory(), 'Dashboard')}
                 onReturnToGame={handleReturnToGame}
                 onRequestClose={handleRequestCloseGame}
-                onPause={() => act(() => window.launcher.pauseDownload(), 'Dashboard')}
-                onResume={() => act(() => window.launcher.resumeDownload(), 'Dashboard')}
+                onPause={() => {
+                  void window.launcher.pauseDownload().then(mergeDashboard).catch(() => {});
+                }}
+                onResume={() => {
+                  void window.launcher.resumeDownload().then(mergeDashboard).catch(() => {});
+                }}
                 onCancel={cancelActive}
                 onVerifyFull={() => act(() => window.launcher.verifyRuntime(), 'Dashboard')}
                 onOpenCrashLogs={async () => {

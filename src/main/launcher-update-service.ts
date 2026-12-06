@@ -66,12 +66,12 @@ export class LauncherUpdateService {
   else if(/MUTATION/.test(code))message='Update rejected: same-version payload mutation blocked';
   else if(/MINIMUM_VERSION/.test(code))message='Current launcher is older than minimum supported version; manual reinstall required';
   else if(/REDIRECT/.test(code))message='Update download rejected: untrusted redirect host blocked';
-  else if(/REPLACEMENT|TOCTOU/.test(code))message='Cached installer changed before execution; update blocked';
-  else if(/KEY_REVOKED|KEY_EXPIRED|KEY_UNTRUSTED|PUBLISHER/.test(code))message='Update publisher key rejected or untrusted';
-  else if(/CHECKSUM|SIGNATURE|MANIFEST/.test(code))message='Update integrity/signature verification failed';
+  else if(/REPLACED|REPLACEMENT|TOCTOU/.test(code))message='Cached installer changed before execution; update blocked';
+  else if(/REVOKED_KEY|EXPIRED_KEY|KEY_REVOKED|KEY_EXPIRED|KEY_UNTRUSTED|UNKNOWN_PUBLISHER|PUBLISHER/.test(code))message='Update publisher key rejected or untrusted';
+  else if(/CHECKSUM|SIGNATURE|MANIFEST|INVALID_INSTALLER|WRONG_RELEASE|INVALID_SOURCE|LEDGER/.test(code))message='Update integrity/signature verification failed';
   else if(/429|RATE/.test(code))message='GitHub rate limit reached; retry later';
   else if(/ECONN|ENOTFOUND|ETIMEDOUT/.test(code))message='Network unavailable; launcher remains usable';
-  const publisherTrust=/KEY_|SIGNATURE|MANIFEST|UNSIGNED_METADATA/.test(code)?'rejected':this.value.publisherTrust;
+  const publisherTrust=/(?:_KEY|KEY_|PUBLISHER|SIGNATURE|MANIFEST|UNSIGNED_METADATA|DOWNGRADE|MUTATION|WRONG_RELEASE|REDIRECT|REPLACED|REPLACEMENT|TOCTOU|CHECKSUM|INVALID_INSTALLER|INVALID_SOURCE|LEDGER)/.test(code)?'rejected':this.value.publisherTrust;
   this.set({state:'error',message,canDownload:false,canInstall:false,progress:undefined,publisherTrust,verification:'failed'});
  }
  async check():Promise<void>{

@@ -115,7 +115,8 @@ export function DownloadPanel({
           </p>
         </>
       ) : null}
-      {['checking', 'downloading', 'paused', 'extracting'].includes(graphicsPack?.phase ?? '') && (
+      {['checking', 'downloading', 'paused', 'extracting'].includes(graphicsPack?.phase ?? '') &&
+        graphicsPack?.cancellable !== false && (
         <button type="button" className="secondary" data-testid="cancel-graphics-pack-btn" onClick={onCancelGraphics}>
           {t(lang, 'packs.cancelDownload')}
         </button>
