@@ -42,7 +42,7 @@ export class RuntimePreparation {
  }
  private async loadPolicy(signal:AbortSignal):Promise<Readonly<RuntimeCohort>>{
   // No unsigned local compatibility-profile or renderer-supplied source is used.
-  const response=await fetch(policyUrl,{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});let bytes:Buffer;
+  const response=await fetch(policyUrl,{redirect:'error',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});let bytes:Buffer;
   if(response.ok&&response.body){const parts:Buffer[]=[];let size=0;for await(const part of response.body){size+=part.length;if(size>4*1024*1024)throw Error('Runtime metadata exceeds bound');parts.push(Buffer.from(part));}bytes=Buffer.concat(parts);}
   else if(response.status===404){bytes=await fs.readFile(await safeFile(path.dirname(this.bundledPolicy),path.basename(this.bundledPolicy)));}
   else throw Error('Signed runtime metadata unavailable (HTTP '+response.status+'); game unchanged');
@@ -142,7 +142,7 @@ export class RuntimePreparation {
   this.update({...final,phase:'ready',progress:undefined,message:'เตรียมเกมและไฟล์สำหรับเซิร์ฟเวอร์หลักครบแล้ว'});
  }
  async beginModpack(game:string,config:string){const prepared=this.prepared;if(!prepared||prepared.game!==game||prepared.config!==config)throw Error('Prepare the verified runtime before installing modpack');await prepared.tx.beginModpack();if(this.prepared!==prepared)throw Error('Runtime preparation cancelled');this.update({canRestore:true,phase:'staging',message:'สำรองไฟล์ที่ modpack จะเปลี่ยนแล้ว กำลังติดตั้งผ่านระบบลายเซ็นเดิม'});}
- async completeModpack(game:string,config:string){if(!this.prepared||this.prepared.game!==game||this.prepared.config!==config)throw Error('Runtime preparation session changed');await this.prepared.tx.completeModpack();this.update({phase:'ready',message:'runtime / ส่วนเสริม / modpack ผ่านตรวจครบ พร้อมเปิดเกม'});this.prepared=undefined;}
+ async completeModpack(game:string,config:string){if(!this.prepared||this.prepared.game!==game||this.prepared.config!==config)throw Error('Runtime preparation session changed');await this.prepared.tx.completeModpack();await this.prepared.tx.flushHashCache();this.update({phase:'ready',progress:undefined,message:'runtime / ส่วนเสริม / modpack ผ่านตรวจครบ พร้อมเปิดเกม'});this.prepared=undefined;}
  async refreshMainPlayRecovery(game:string,config:string){
   if(!this.mainPlay)return;
   const c=await this.context(game,config),tx=await RuntimeTransaction.forRecovery(c.grant,c.guard,{mainPlayPreimage:mainPlayPreimage(this.mainPlay),steamStamp:c.steamStamp});

@@ -91,17 +91,7 @@ function App() {
   let progressValue = scan?.ready ? 100 : 0;
 
   if (busy || runtimeActive || graphicsActive || downloadsActive) {
-    if (runtimeActive && runtimeState) {
-      dockStatus = runtimeState.message;
-      if (runtimeState.progress && runtimeState.progress.total > 0) {
-        progressMax = runtimeState.progress.total;
-        progressValue = runtimeState.progress.current;
-        progressPercent = Math.min(100, Math.round((runtimeState.progress.current / runtimeState.progress.total) * 100));
-      } else {
-        progressIndeterminate = true;
-        progressPercent = null;
-      }
-    } else if (graphicsActive && graphicsState) {
+    if (graphicsActive && graphicsState) {
       dockStatus = graphicsState.message;
       if (graphicsState.totalBytes > 0 && graphicsState.bytes > 0) {
         progressMax = graphicsState.totalBytes;
@@ -115,6 +105,16 @@ function App() {
       dockStatus = downloadsState.message;
       progressIndeterminate = true;
       progressPercent = null;
+    } else if (runtimeActive && runtimeState) {
+      dockStatus = runtimeState.message;
+      if (runtimeState.progress && runtimeState.progress.total > 0) {
+        progressMax = runtimeState.progress.total;
+        progressValue = runtimeState.progress.current;
+        progressPercent = Math.min(100, Math.round((runtimeState.progress.current / runtimeState.progress.total) * 100));
+      } else {
+        progressIndeterminate = true;
+        progressPercent = null;
+      }
     } else {
       dockStatus = runtimeState?.message ?? 'กำลังตรวจสอบความพร้อมก่อนเปิดเกม…';
       progressIndeterminate = true;
@@ -325,7 +325,7 @@ function App() {
                 {busy ? 'WORKING…' : 'PLAY SKYRIM RP'}
                 <span aria-hidden="true">↗</span>
               </button>
-              <span className="dock-version">Launcher v{data?.version ?? '0.1.33'} · Signed Distribution</span>
+              <span className="dock-version">Launcher v{data?.version ?? '0.1.34'} · Signed Distribution</span>
             </div>
           </section>
         </>

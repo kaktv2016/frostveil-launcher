@@ -48,6 +48,10 @@ const po3TweaksRewritten={size:1682,sha256:'f6719a83c767e0bb8e1a81c3d989a2103dd3
 // 25 active entries or their order. Preserve only this exact rewrite.
 const mainPlayPluginsOriginal={size:764,sha256:'8202590a9b49a1ed6deda6b20ed285407a1ee796f5472dfd4ef0383ec6e15c30'};
 const mainPlayPluginsRewritten={size:870,sha256:'7de1006b050aa318b6fb0849700d6932e05c78cf289b2168197749e12ff12e3d'};
+// Both images list the exact same 35 plugins; the only difference is alphabetical
+// vs Steam Skyrim.ccc order for the four free Creation Club entries.
+const mainPlayLoadorderAlpha={size:823,sha256:'de089384bcc3e08571aed63b6ee55ebe812cee53e007780894864d82dfa6885a'};
+const mainPlayLoadorderCcc={size:823,sha256:'48aa3d3148c5ce39aba51ac4e9e772d4aef178d1ac32f71ff737582d916d2f9b'};
 // SSE Engine Fixes (SaveAddedSoundCategories) writes sound-category volume
 // floats into this initially empty file after Skyrim reaches the Main Menu.
 const engineFixesSnct='Data/SKSE/Plugins/EngineFixes_SNCT.ini';
@@ -360,6 +364,7 @@ export class RuntimeTransaction {
   if(isPo3TweaksRewrite(relative,expected,current))return true;
   if(relative===engineFixesSnct&&same(expected,emptyFileImage)&&await this.isVerifiedEngineFixesSnct(current))return true;
   if(relative==='@config/plugins.txt'&&same(expected,mainPlayPluginsOriginal)&&same(current,mainPlayPluginsRewritten))return true;
+  if(relative==='@config/loadorder.txt'&&(same(expected,mainPlayLoadorderAlpha)&&same(current,mainPlayLoadorderCcc)||same(expected,mainPlayLoadorderCcc)&&same(current,mainPlayLoadorderAlpha)))return true;
   return false;
  }
  private async isVerifiedEngineFixesSnct(current:Image|null){
@@ -508,8 +513,16 @@ export class RuntimeTransaction {
    const steamOwned=(f:Change)=>f.kind!=='modpack'&&(this.policy!.files.some(n=>n.path===f.path)||f.path==='Skyrim.ccc'||f.path==='SkyrimReservedAddOnIndexes.txt'||f.after===null&&/^Data\/cc[A-Za-z0-9_-]+(?: - [A-Za-z0-9 _-]+)?\.(?:esm|esp|esl|bsa)$/i.test(f.path));
    if(previous?.state==='active')for(const f of previous.files)if(!await this.matchesNormalRuntimeOutput(f.path,f.after,await this.image(f.path))&&!(steamChanged&&steamOwned(f)))throw Error('Active runtime profile conflict; restore/review external changes first: '+f.path);
    const {files,isolation}=await this.planned();if(!files.length)return;
-   const required=files.reduce((n,f)=>n+(f.before?.size??0)+(f.after?.size??0),0)+64*1024**2;
-   for(const root of new Set([this.grant.installation,this.grant.payloads,this.grant.configDirectory!])){const free=this.options.freeBytes?await this.options.freeBytes(root):Number((await fs.statfs(root)).bavail)*Number((await fs.statfs(root)).bsize);if(free<required)throw Error('Insufficient disk space for staged runtime and rollback');}
+   const payloadRequired=files.reduce((n,f)=>n+(f.before?.size??0)+(f.after?.size??0),0)+64*1024**2;
+   const largestTarget=files.reduce((max,f)=>Math.max(max,f.after?.size??0),0);
+   const configRequired=files.filter(f=>f.path.startsWith('@config/')).reduce((n,f)=>n+(f.after?.size??0),0)+64*1024**2;
+   const payloadDrive=path.parse(path.resolve(this.grant.payloads)).root.toLowerCase();
+   const spaceChecks:[string,number][]=[
+    [this.grant.payloads,payloadRequired],
+    [this.grant.installation,path.parse(path.resolve(this.grant.installation)).root.toLowerCase()===payloadDrive?payloadRequired:largestTarget+64*1024**2],
+    [this.grant.configDirectory!,path.parse(path.resolve(this.grant.configDirectory!)).root.toLowerCase()===payloadDrive?payloadRequired:configRequired],
+   ];
+   for(const [root,need] of spaceChecks){const free=this.options.freeBytes?await this.options.freeBytes(root):Number((await fs.statfs(root)).bavail)*Number((await fs.statfs(root)).bsize);if(free<need)throw Error('Insufficient disk space for staged runtime and rollback');}
    // Acquire/verify the complete changed cohort before saving a journal or touching game bytes.
    for(const f of files){signal?.throwIfAborted();if(f.after){const config=isolation.writes.find(w=>w.path===f.path);if(config){const temp=path.join(this.grant.payloads,'config-'+randomUUID());await fs.writeFile(temp,config.bytes,{flag:'wx'});try{await this.save('runtime-staging',temp,f.after);}finally{await fs.unlink(temp);}}else {
     let source:string;try{source=await safeFile(this.grant.payloads,'runtime-staging/'+f.after.sha256);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;
@@ -536,29 +549,47 @@ export class RuntimeTransaction {
   * This method does not install mod payloads or replace their trust checks. */
  async beginModpack(){const release=await this.store.lease();try{
   await this.guard();if(!this.policy)throw Error('Signed runtime policy required');assertRuntimeCohort(this.policy,this.grant.targetClass==='managed-fixture');
-  const previous=await this.current();if(previous?.state==='modpack')return;
-  if(previous&&!['active','restored'].includes(previous.state))throw Error('Runtime recovery required');
-  const initial=previous?.state==='active'?previous.files:[];
+  const currentPolicyHash=this.policyDigest()!;
+  const previous=await this.current();if(previous?.state==='modpack'&&previous.policyHash===currentPolicyHash)return;
+  if(previous&&!['active','restored','modpack'].includes(previous.state))throw Error('Runtime recovery required');
+  await this.loadDiskCache();
+  const initial=previous&&['active','modpack'].includes(previous.state)?previous.files:[];
+  const initialByPath=new Map(initial.map(n=>[n.path,n]));
   const updates:Change[]=[],actual=new Map<string,Image|null>();
   const configs=[{path:'@config/plugins.txt',bytes:Buffer.from(this.policy.configuration.pluginsBase64,'base64')},{path:'@config/loadorder.txt',bytes:Buffer.from(this.policy.configuration.loadorderBase64,'base64')}];
   const expected=[...this.policy.managedFiles,...configs.map(f=>({path:f.path,size:f.bytes.length,sha256:digest(f.bytes)}))];
-  for(const f of expected){const got=await this.image(f.path),after={size:f.size,sha256:f.sha256};if(await this.matchesNormalRuntimeOutput(f.path,after,got))continue;
-   const old=initial.find(n=>n.path===f.path);actual.set(f.path,got);updates.push({path:f.path,before:old?old.before:got,after,kind:'modpack',intermediate:got});
+  const expectedByPath=new Map(expected.map(f=>[f.path,{size:f.size,sha256:f.sha256}]));
+  const observed=new Array<Image|null>(expected.length);
+  let completed=0;this.emitProgress(0,expected.length,true);
+  await mapBounded(expected,4,async(f,index)=>{observed[index]=await this.image(f.path);this.emitProgress(++completed,expected.length);});
+  this.emitProgress(expected.length,expected.length,true);
+  for(const [index,f] of expected.entries()){const got=observed[index]!,after={size:f.size,sha256:f.sha256};if(await this.matchesNormalRuntimeOutput(f.path,after,got))continue;
+   const old=initialByPath.get(f.path);actual.set(f.path,got);updates.push({path:f.path,before:old?old.before:got,after,kind:'modpack',intermediate:old?.intermediate!==undefined?old.intermediate:got});
   }
   const required=updates.reduce((n,f)=>n+(actual.get(f.path)?.size??0),0)+64*1024**2;
   const free=this.options.freeBytes?await this.options.freeBytes(this.grant.payloads):Number((await fs.statfs(this.grant.payloads)).bavail)*Number((await fs.statfs(this.grant.payloads)).bsize);if(free<required)throw Error('Insufficient disk space for modpack rollback snapshot');
   for(const f of updates){const before=actual.get(f.path)!;if(before)await this.save('runtime-backups',this.target(f.path),before);}
   for(const c of configs){const f=updates.find(n=>n.path===c.path);if(f?.after){const temp=path.join(this.grant.payloads,'config-'+randomUUID());await fs.writeFile(temp,c.bytes,{flag:'wx'});try{await this.save('runtime-staging',temp,f.after);}finally{await fs.unlink(temp);}}}
   for(const f of updates)if(!same(await this.image(f.path),actual.get(f.path)!))throw Error('Modpack snapshot preimage conflict');
-  if(!updates.length&&previous?.state==='active')return;
-  const j:Journal={schemaVersion:1,installationId:this.grant.id,policyHash:digest(Buffer.from(JSON.stringify(this.policy))),...(this.options.steamStamp?{steamStamp:this.options.steamStamp}:{}),state:'modpack',files:[...initial.filter(f=>!updates.some(n=>n.path===f.path)),...updates]};
+  if(!updates.length&&previous?.state==='active'&&previous.policyHash===currentPolicyHash)return;
+  const updatePaths=new Set(updates.map(n=>n.path));
+  const retainedInitial=initial.filter(f=>!updatePaths.has(f.path)).map(f=>{const nextAfter=expectedByPath.get(f.path);return nextAfter&&!same(f.after,nextAfter)?{...f,after:nextAfter}:f;});
+  const j:Journal={schemaVersion:1,installationId:this.grant.id,policyHash:currentPolicyHash,...(this.options.steamStamp?{steamStamp:this.options.steamStamp}:{}),state:'modpack',files:[...retainedInitial,...updates]};
   await this.store.write(journal,j);
   for(const c of configs){const f=updates.find(n=>n.path===c.path);if(f)await this.replace(f,f.after,actual.get(f.path)!,'runtime-staging');}
  }finally{await release();}}
  async completeModpack(){const release=await this.store.lease();try{
   await this.guard();if(!this.policy)throw Error('Signed runtime policy required');const j=await this.current();if(!j||!['modpack','active'].includes(j.state))throw Error('No pending modpack snapshot');
-  for(const f of [...this.policy.files,...this.policy.managedFiles])if(!await this.matchesNormalRuntimeOutput(f.path,{size:f.size,sha256:f.sha256},await this.image(f.path)))throw Error('Modpack incomplete/integrity failure: '+f.path);
-  for(const f of j.files)if(!await this.matchesNormalRuntimeOutput(f.path,f.after,await this.image(f.path)))throw Error('Modpack incomplete/integrity failure: '+f.path);
+  await this.loadDiskCache();
+  const policyFiles=[...this.policy.files,...this.policy.managedFiles];
+  const policyObserved=new Array<Image|null>(policyFiles.length);
+  let completed=0;this.emitProgress(0,policyFiles.length,true);
+  await mapBounded(policyFiles,4,async(f,index)=>{policyObserved[index]=await this.image(f.path);this.emitProgress(++completed,policyFiles.length);});
+  this.emitProgress(policyFiles.length,policyFiles.length,true);
+  for(const [index,f] of policyFiles.entries())if(!await this.matchesNormalRuntimeOutput(f.path,{size:f.size,sha256:f.sha256},policyObserved[index]!))throw Error('Modpack incomplete/integrity failure: '+f.path);
+  const journalObserved=new Array<Image|null>(j.files.length);
+  await mapBounded(j.files,4,async(f,index)=>{journalObserved[index]=await this.image(f.path);});
+  for(const [index,f] of j.files.entries())if(!await this.matchesNormalRuntimeOutput(f.path,f.after,journalObserved[index]!))throw Error('Modpack incomplete/integrity failure: '+f.path);
   if(j.state!=='active'){j.state='active';await this.store.write(journal,j);}
  }finally{await release();}}
  private async finish(j:Journal,restore:boolean,signal?:AbortSignal){

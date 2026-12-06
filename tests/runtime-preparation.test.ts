@@ -227,3 +227,18 @@ test('verified raw download copies are removed without losing target cache or or
  const tx=await RuntimeTransaction.open(f.grant,p,async()=>false);await tx.apply(source);await tx.clearAcquiredCopies(source,['SkyrimSE.exe']);await assert.rejects(fs.stat(path.join(source,'SkyrimSE.exe')));assert.deepEqual(await tx.neededPayloads(),[]);await tx.restore();assert.equal(await fs.readFile(path.join(f.grant.installation,'SkyrimSE.exe'),'utf8'),'before');
  await assert.rejects(tx.clearAcquiredCopies(f.source,['SkyrimSE.exe']),/unsafe/i);
 }finally{await f.clean();}});
+test('interrupted modpack refreshes cleanly under a newer signed policy while preserving original restore bytes',async()=>{const f=await fixture();try{
+ const p1=authenticateRuntimeCohort(cohort({managedFiles:[{path:'Data/example.esp',size:8,sha256:sha('modpack1')}],pluginOrder:['example.esp']}),trust,{fixture:true});
+ const p2=authenticateRuntimeCohort(cohort({managedFiles:[{path:'Data/example.esp',size:8,sha256:sha('modpack2')}],pluginOrder:['example.esp']}),trust,{fixture:true});
+ await fs.writeFile(path.join(f.grant.configDirectory!,'plugins.txt'),'# original\r\n');
+ const tx1=await RuntimeTransaction.open(f.grant,p1,async()=>false);await tx1.apply(f.source);await tx1.beginModpack();
+ await fs.writeFile(path.join(f.grant.installation,'Data/example.esp'),'modpack1');
+ // Simulate interrupted state: 'modpack' from p1, now resuming under newer signed policy p2
+ const tx2=await RuntimeTransaction.open(f.grant,p2,async()=>false);await tx2.beginModpack();
+ await fs.writeFile(path.join(f.grant.installation,'Data/example.esp'),'modpack2');
+ await tx2.completeModpack();
+ await tx2.restore();
+ await assert.rejects(fs.stat(path.join(f.grant.installation,'Data/example.esp')),e=>(e as NodeJS.ErrnoException).code==='ENOENT');
+ assert.equal(await fs.readFile(path.join(f.grant.configDirectory!,'plugins.txt'),'utf8'),'# original\r\n');
+ assert.equal(await fs.readFile(path.join(f.grant.installation,'SkyrimSE.exe'),'utf8'),'before');
+}finally{await f.clean();}});
