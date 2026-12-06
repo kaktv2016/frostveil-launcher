@@ -1,4 +1,6 @@
 import React, {useEffect, useId, useRef, useState} from 'react';
+import {AnimatePresence, m} from 'motion/react';
+import {AlertTriangle, ArrowUpRight, CornerUpRight, FolderOpen, Pause, Play, Power, X} from 'lucide-react';
 import type {LauncherUpdate} from '../shared/contracts';
 import {
   initialGameLifecycle,
@@ -8,6 +10,8 @@ import {
   type OperationProgress,
 } from '../shared/lifecycle';
 import {t} from '../shared/i18n';
+import {NORDIC_EASE, PRESS_SPRING} from './motion/tokens';
+import {useMotionRuntime} from './motion/MotionRuntimeContext';
 
 export interface PlayDockProps {
   lang: Language;
@@ -394,134 +398,151 @@ export function PlayDock({
   };
 
   const crashLogName = getSafeLogFileName(lifecycle.crashEvidence?.logPath);
+  const {ambientPaused, lowPerformance, reducedMotion} = useMotionRuntime();
+  const showSheen =
+    vm.ctaMode === 'play' && !vm.ctaDisabled && !ambientPaused && !lowPerformance && !reducedMotion;
 
   return (
     <>
-      {vm.showCrashCard && (
-        <section
-          className="panel"
-          role="alert"
-          aria-live="assertive"
-          style={{
-            position: 'relative',
-            zIndex: 12,
-            margin: '0 36px 10px',
-            borderColor: 'rgba(240, 156, 132, 0.55)',
-            background: 'rgba(28, 15, 18, 0.92)',
-          }}
-        >
-          <div className="section-title">
-            <h3 style={{color: '#ffd6c7'}}>{t(lang, 'crash.title')}</h3>
-            {onDismissCrash && (
-              <button
-                type="button"
-                className="ghost-link"
-                onClick={() => {
-                  void onDismissCrash();
-                }}
-              >
-                {t(lang, 'crash.dismiss')}
-              </button>
-            )}
-          </div>
-          <p style={{margin: '8px 0 6px', color: '#e6cfc6'}}>{t(lang, 'crash.body')}</p>
-          {lifecycle.crashEvidence && (
-            <div className="chip-row" style={{marginBottom: '8px'}}>
-              {typeof lifecycle.crashEvidence.elapsedMs === 'number' && (
-                <span className="chip">
-                  {(lifecycle.crashEvidence.elapsedMs / 1000).toFixed(1)}s
-                </span>
+      <AnimatePresence>
+        {vm.showCrashCard && (
+          <m.section
+            className="fv-crash-card"
+            role="alert"
+            aria-live="assertive"
+            initial={{opacity: 0, y: 10}}
+            animate={{opacity: 1, y: 0}}
+            exit={{opacity: 0, y: 8}}
+            transition={{duration: 0.2, ease: NORDIC_EASE}}
+          >
+            <div className="section-title">
+              <h3 className="fv-crash-title">
+                <AlertTriangle size={16} strokeWidth={1.8} aria-hidden="true" />
+                {t(lang, 'crash.title')}
+              </h3>
+              {onDismissCrash && (
+                <button
+                  type="button"
+                  className="ghost-link"
+                  onClick={() => {
+                    void onDismissCrash();
+                  }}
+                >
+                  {t(lang, 'crash.dismiss')}
+                </button>
               )}
-              {typeof lifecycle.crashEvidence.exitCode === 'number' && (
-                <span className="chip">
-                  exit 0x{(lifecycle.crashEvidence.exitCode >>> 0).toString(16)}
-                </span>
-              )}
-              {crashLogName && <span className="chip">{crashLogName}</span>}
             </div>
-          )}
-          <div className="actions" style={{marginTop: '10px'}}>
-            {onVerifyFull && (
-              <button
-                type="button"
-                className="primary"
-                disabled={busy}
-                onClick={() => {
-                  void onVerifyFull();
-                }}
-              >
-                {t(lang, 'crash.verifyFull')}
-              </button>
+            <p className="fv-crash-body">{t(lang, 'crash.body')}</p>
+            {lifecycle.crashEvidence && (
+              <div className="chip-row">
+                {typeof lifecycle.crashEvidence.elapsedMs === 'number' && (
+                  <span className="chip">
+                    {(lifecycle.crashEvidence.elapsedMs / 1000).toFixed(1)}s
+                  </span>
+                )}
+                {typeof lifecycle.crashEvidence.exitCode === 'number' && (
+                  <span className="chip">
+                    exit 0x{(lifecycle.crashEvidence.exitCode >>> 0).toString(16)}
+                  </span>
+                )}
+                {crashLogName && <span className="chip">{crashLogName}</span>}
+              </div>
             )}
-            {onOpenCrashLogs && (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => {
-                  void onOpenCrashLogs();
-                }}
-              >
-                {t(lang, 'crash.openLogs')}
-              </button>
-            )}
-            {onExportSupportBundle && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={busy}
-                onClick={() => {
-                  void onExportSupportBundle();
-                }}
-              >
-                {t(lang, 'crash.exportBundle')}
-              </button>
-            )}
-          </div>
-        </section>
-      )}
+            <div className="actions">
+              {onVerifyFull && (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy}
+                  onClick={() => {
+                    void onVerifyFull();
+                  }}
+                >
+                  {t(lang, 'crash.verifyFull')}
+                </button>
+              )}
+              {onOpenCrashLogs && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    void onOpenCrashLogs();
+                  }}
+                >
+                  {t(lang, 'crash.openLogs')}
+                </button>
+              )}
+              {onExportSupportBundle && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => {
+                    void onExportSupportBundle();
+                  }}
+                >
+                  {t(lang, 'crash.exportBundle')}
+                </button>
+              )}
+            </div>
+          </m.section>
+        )}
+      </AnimatePresence>
 
-      {confirmCloseOpen && (
-        <div
-          className="qr-overlay"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={modalTitleId}
-          aria-describedby={modalDescId}
-          onClick={event => {
-            if (event.target === event.currentTarget) {
-              setConfirmCloseOpen(false);
-            }
-          }}
-        >
-          <div className="qr-modal" style={{textAlign: 'left'}}>
-            <h3 id={modalTitleId} style={{margin: '0 0 10px', color: '#f3ead3'}}>
-              {t(lang, 'play.closeConfirmTitle')}
-            </h3>
-            <p id={modalDescId} className="muted" style={{margin: '0 0 18px'}}>
-              {t(lang, 'play.closeConfirmBody')}
-            </p>
-            <div className="actions" style={{justifyContent: 'flex-end', marginTop: 0}}>
-              <button
-                ref={cancelBtnRef}
-                type="button"
-                className="secondary"
-                onClick={() => setConfirmCloseOpen(false)}
-              >
-                {t(lang, 'play.closeConfirmNo')}
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  void handleConfirmGracefulClose();
-                }}
-              >
-                {t(lang, 'play.closeConfirmYes')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <AnimatePresence>
+        {confirmCloseOpen && (
+          <m.div
+            className="qr-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={modalTitleId}
+            aria-describedby={modalDescId}
+            initial={{opacity: 0}}
+            animate={{opacity: 1}}
+            exit={{opacity: 0}}
+            transition={{duration: 0.16}}
+            onClick={event => {
+              if (event.target === event.currentTarget) {
+                setConfirmCloseOpen(false);
+              }
+            }}
+          >
+            <m.div
+              className="qr-modal fv-modal-left"
+              initial={{opacity: 0, scale: 0.96, y: 8}}
+              animate={{opacity: 1, scale: 1, y: 0}}
+              exit={{opacity: 0, scale: 0.97, y: 6}}
+              transition={{duration: 0.2, ease: NORDIC_EASE}}
+            >
+              <h3 id={modalTitleId} className="fv-modal-title">
+                {t(lang, 'play.closeConfirmTitle')}
+              </h3>
+              <p id={modalDescId} className="muted fv-modal-body">
+                {t(lang, 'play.closeConfirmBody')}
+              </p>
+              <div className="actions fv-modal-actions">
+                <button
+                  ref={cancelBtnRef}
+                  type="button"
+                  className="secondary"
+                  onClick={() => setConfirmCloseOpen(false)}
+                >
+                  {t(lang, 'play.closeConfirmNo')}
+                </button>
+                <button
+                  type="button"
+                  className="primary danger"
+                  onClick={() => {
+                    void handleConfirmGracefulClose();
+                  }}
+                >
+                  {t(lang, 'play.closeConfirmYes')}
+                </button>
+              </div>
+            </m.div>
+          </m.div>
+        )}
+      </AnimatePresence>
 
       <section className="launch-dock" aria-label="Game launch controls">
         <div className="dock-progress-wrap">
@@ -530,8 +551,8 @@ export function PlayDock({
               {vm.statusText}
             </p>
             <div className="dock-status-meta">
-              {vm.metricsText && <span>{vm.metricsText}</span>}
-              {vm.progressPercent !== null && <span>{vm.progressPercent}%</span>}
+              {vm.metricsText && <span className="fv-tabular">{vm.metricsText}</span>}
+              {vm.progressPercent !== null && <span className="fv-tabular">{vm.progressPercent}%</span>}
               {vm.showPause && onPause && (
                 <button
                   type="button"
@@ -540,6 +561,7 @@ export function PlayDock({
                     void onPause();
                   }}
                 >
+                  <Pause size={11} strokeWidth={1.8} aria-hidden="true" />
                   {t(lang, 'dock.pause')}
                 </button>
               )}
@@ -551,6 +573,7 @@ export function PlayDock({
                     void onResume();
                   }}
                 >
+                  <Play size={11} strokeWidth={1.8} aria-hidden="true" />
                   {t(lang, 'dock.resume')}
                 </button>
               )}
@@ -562,6 +585,7 @@ export function PlayDock({
                     void onCancel();
                   }}
                 >
+                  <X size={11} strokeWidth={1.8} aria-hidden="true" />
                   {t(lang, 'dock.cancel')}
                 </button>
               )}
@@ -591,9 +615,8 @@ export function PlayDock({
 
           {actionFeedback && (
             <p
-              className={actionFeedback.ok ? 'ok' : 'failure'}
+              className={`fv-dock-feedback ${actionFeedback.ok ? 'ok' : 'failure'}`}
               role={actionFeedback.ok ? 'status' : 'alert'}
-              style={{fontSize: '11px', margin: '6px 0 0'}}
             >
               {actionFeedback.message}
             </p>
@@ -601,31 +624,45 @@ export function PlayDock({
         </div>
 
         <div className="dock-cta">
-          <div style={{display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', justifyContent: 'flex-end'}}>
+          <div className="fv-cta-group">
             {vm.showReturnToGame && onReturnToGame && (
-              <button
+              <m.button
                 type="button"
-                className="secondary"
+                className="secondary fv-return-btn"
                 disabled={actionBusy}
+                whileTap={reducedMotion ? undefined : {scale: 0.985}}
+                transition={PRESS_SPRING}
                 onClick={() => {
                   void handleReturnToGame();
                 }}
               >
+                <CornerUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
                 {t(lang, 'play.returnToGame')}
-              </button>
+              </m.button>
             )}
-            <button
+            <m.button
               type="button"
-              className={vm.ctaVariant === 'danger' ? 'play-cta danger' : 'play-cta'}
+              className={`${vm.ctaVariant === 'danger' ? 'play-cta danger' : 'play-cta'} ${showSheen ? 'has-sheen' : ''}`}
               disabled={vm.ctaDisabled || (vm.ctaMode === 'close-game' && actionBusy)}
+              whileTap={vm.ctaDisabled || reducedMotion ? undefined : {scale: 0.985}}
+              transition={PRESS_SPRING}
               onClick={handlePrimaryClick}
             >
-              {vm.ctaLabel}
-              <span aria-hidden="true">{vm.ctaMode === 'close-game' ? '✕' : '↗'}</span>
-            </button>
+              {showSheen && <span className="fv-cta-sheen" aria-hidden="true" />}
+              <span className="fv-cta-content">
+                {vm.ctaLabel}
+                {vm.ctaMode === 'close-game' ? (
+                  <Power size={15} strokeWidth={2} aria-hidden="true" />
+                ) : vm.ctaMode === 'select-folder' ? (
+                  <FolderOpen size={15} strokeWidth={1.85} aria-hidden="true" />
+                ) : (
+                  <ArrowUpRight size={16} strokeWidth={2} aria-hidden="true" />
+                )}
+              </span>
+            </m.button>
           </div>
           <span className="dock-version">
-            Launcher v{version ?? '0.1.35'} · Signed Distribution
+            Launcher v{version ?? '0.2.0'} · Signed Distribution
           </span>
         </div>
       </section>

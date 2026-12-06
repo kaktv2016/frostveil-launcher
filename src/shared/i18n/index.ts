@@ -33,6 +33,7 @@ const UPDATE_MESSAGE_MAP: ReadonlyArray<[RegExp, I18nKey]> = [
   [/checked recently/i, 'update.throttled'],
   [/no newer compatible stable release/i, 'update.msg.upToDate'],
   [/checking stable public github releases/i, 'update.msg.checking'],
+  [/ready to check stable releases/i, 'update.msg.readyToCheck'],
   [/update failed; retry/i, 'update.msg.genericFailed'],
 ];
 

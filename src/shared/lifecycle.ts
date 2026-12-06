@@ -66,6 +66,12 @@ export interface DiscoveredLibrary {
   label: string;
 }
 
+export interface WindowVisibilityState {
+  hidden: boolean;
+  minimized: boolean;
+  paused: boolean;
+}
+
 export interface UserPreferences {
   schemaVersion: 2;
   language: Language;
@@ -80,6 +86,8 @@ export interface UserPreferences {
   notificationSound: boolean;
   discordRpc: boolean;
   reducedMotion: boolean;
+  lowPerformanceMode: boolean;
+  startupAnimation: boolean;
   windowBounds?: WindowBounds;
 }
 
@@ -97,6 +105,8 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   notificationSound: false,
   discordRpc: false,
   reducedMotion: false,
+  lowPerformanceMode: false,
+  startupAnimation: true,
 };
 
 export interface PreDownloadState {

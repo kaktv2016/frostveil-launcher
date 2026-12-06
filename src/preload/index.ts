@@ -3,7 +3,7 @@ import {contextBridge, ipcRenderer} from 'electron';
 import type {LauncherApi, Dashboard, Channel, LauncherUpdate, Settings} from '../shared/contracts';
 import type {InstallerDemoState} from '../shared/installer-contracts';
 import type {ModpackState} from '../shared/modpack-contracts';
-import type {GameLifecycleSnapshot, OperationProgress, PreDownloadState} from '../shared/lifecycle';
+import type {GameLifecycleSnapshot, OperationProgress, PreDownloadState, WindowVisibilityState} from '../shared/lifecycle';
 
 const call = <T = Dashboard>(name: string, arg?: unknown): Promise<T> => ipcRenderer.invoke('launcher:' + name, arg);
 
@@ -47,6 +47,7 @@ const api: LauncherApi = {
   onRuntimePreparation: listener => subscribe('launcher:runtime-preparation-state', listener),
   onServerStatus: listener => subscribe('launcher:server-status-state', listener),
   onGameState: listener => subscribe<GameLifecycleSnapshot>('launcher:game-state', listener),
+  onWindowVisibility: listener => subscribe<WindowVisibilityState>('launcher:window-visibility', listener),
   onOperationProgress: listener => subscribe<OperationProgress | null>('launcher:operation-progress', listener),
   onPreDownload: listener => subscribe<PreDownloadState>('launcher:predownload-state', listener),
   downloadServerFiles: () => call('download-server-files'),

@@ -168,7 +168,9 @@ async function start() {
     communityFeed: {...DEFAULT_OFFLINE_COMMUNITY_FEED},
     discordPresence: discordRpc.snapshot(),
     devMode,
+    smokeMode: Boolean(smoke || fixture),
     windowMaximized: false,
+    windowPaused: startMinimized,
     events: [],
   };
 
@@ -463,7 +465,7 @@ async function start() {
     show: !startMinimized,
     frame: false,
     autoHideMenuBar: true,
-    backgroundColor: '#090c12',
+    backgroundColor: '#06090f',
     title: 'Frostveil Launcher',
     icon: path.join(__dirname, '../assets/icon.png'),
     webPreferences: {
@@ -557,9 +559,13 @@ async function start() {
   const updateResourceSaver = () => {
     const running = gameLifecycle.isRunningOrUnsafe();
     const hidden = window.isDestroyed() || !window.isVisible() || window.isMinimized();
+    const minimized = !window.isDestroyed() && window.isMinimized();
     const saverEnabled = settings.resourceSaver !== false;
     statusPaused = saverEnabled && (running || hidden);
     gameLifecycle.setPollingMode(saverEnabled && (running || hidden) ? 'resource-saver' : 'normal');
+    const paused = hidden || running;
+    state.windowPaused = paused;
+    sendSafe('launcher:window-visibility', {hidden, minimized, paused});
   };
   window.on('hide', updateResourceSaver);
   window.on('show', () => {

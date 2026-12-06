@@ -1,4 +1,5 @@
 import React, {useEffect} from 'react';
+import {HardDrive, Trash2} from 'lucide-react';
 import type {CleanableStorageCategoryId, StorageSummary} from '../shared/storage-contracts';
 
 function formatBytes(bytes: number): string {
@@ -23,24 +24,33 @@ export function StoragePanel({
     if (!state && !busy) onInspect();
   }, [state, busy]);
 
+  const totalBarBase = state ? Math.max(1, state.totalBytes) : 1;
+  const protectedPct = state ? Math.min(100, (state.protectedBytes / totalBarBase) * 100) : 0;
+  const reclaimPct = state ? Math.min(100 - protectedPct, (state.reclaimableBytes / totalBarBase) * 100) : 0;
+
   return (
-    <section className="panel" data-testid="storage-dashboard">
+    <section className="fv-surface-block" data-testid="storage-dashboard">
       <div className="section-title">
         <div>
           <span className="eyebrow">STORAGE &amp; CACHE MANAGEMENT</span>
-          <h3>พื้นที่จัดเก็บของ Launcher</h3>
+          <h3 className="fv-icon-heading">
+            <HardDrive size={15} strokeWidth={1.7} className="fv-ice-icon" aria-hidden="true" />
+            พื้นที่จัดเก็บของ Launcher
+          </h3>
         </div>
-        <div className="actions">
-          <button className="secondary" disabled={busy} onClick={onInspect}>
+        <div className="actions fv-compact-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={onInspect}>
             คำนวณพื้นที่ใหม่
           </button>
           <button
+            type="button"
             className="primary"
             disabled={busy || !state || state.reclaimableBytes === 0}
             onClick={() => onClean()}
           >
+            <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
             {state && state.reclaimableBytes > 0
-              ? `ล้างแคชที่ปลอดภัยทั้งหมด (${formatBytes(state.reclaimableBytes)})`
+              ? `ล้างแคชที่ปลอดภัย (${formatBytes(state.reclaimableBytes)})`
               : 'ไม่มีแคชค้างให้ล้าง'}
           </button>
         </div>
@@ -51,7 +61,12 @@ export function StoragePanel({
       ) : (
         <>
           <p className="path">{state.storageDirectory}</p>
-          <p>
+          {/* Segmented Visual Storage Bar */}
+          <div className="fv-storage-bar" aria-hidden="true">
+            <div className="fv-storage-seg protected" style={{width: `${protectedPct}%`}} />
+            <div className="fv-storage-seg reclaimable" style={{width: `${reclaimPct}%`}} />
+          </div>
+          <p className="fv-tabular">
             ใช้งานทั้งหมด <strong>{formatBytes(state.totalBytes)}</strong> · ล้างแคชได้ปลอดภัย{' '}
             <strong className="ok">{formatBytes(state.reclaimableBytes)}</strong> · ปกป้องไว้สำหรับ Restore/ระบบ{' '}
             <strong>{formatBytes(state.protectedBytes)}</strong>
@@ -65,20 +80,21 @@ export function StoragePanel({
           )}
           <div className="file-list">
             {state.categories.map(cat => (
-              <div key={cat.id} style={{alignItems: 'center', gap: '12px'}}>
-                <div style={{flex: 1}}>
+              <div key={cat.id} className="fv-storage-cat-row">
+                <div className="fv-storage-cat-info">
                   <strong>{cat.label}</strong>{' '}
                   <small className={cat.cleanable ? 'ok' : 'muted'}>
                     {cat.cleanable ? '· ล้างแคชได้' : '· ปกป้องไว้'}
                   </small>
-                  <div className="muted" style={{fontSize: '0.85em'}}>
+                  <div className="muted fv-storage-cat-desc">
                     {cat.description} ({cat.files.toLocaleString()} ไฟล์)
                   </div>
                 </div>
-                <div style={{display: 'flex', alignItems: 'center', gap: '8px'}}>
-                  <strong>{formatBytes(cat.bytes)}</strong>
+                <div className="fv-storage-cat-actions">
+                  <strong className="fv-tabular">{formatBytes(cat.bytes)}</strong>
                   {cat.cleanable && (
                     <button
+                      type="button"
                       className="secondary"
                       disabled={busy || cat.bytes === 0}
                       onClick={() => onClean([cat.id as CleanableStorageCategoryId])}

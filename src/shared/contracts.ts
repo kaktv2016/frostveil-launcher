@@ -8,6 +8,7 @@ import type {
   OperationProgress,
   PreDownloadState,
   WindowBounds,
+  WindowVisibilityState,
 } from './lifecycle';
 
 export type Channel = 'stable' | 'beta';
@@ -54,6 +55,8 @@ export interface Settings {
   notificationSound?: boolean;
   discordRpc?: boolean;
   reducedMotion?: boolean;
+  lowPerformanceMode?: boolean;
+  startupAnimation?: boolean;
   windowBounds?: WindowBounds;
 }
 export interface BackupResult {
@@ -108,7 +111,9 @@ export interface Dashboard {
   communityFeed?: CommunityFeedState;
   discordPresence?: DiscordPresenceState;
   devMode?: boolean;
+  smokeMode?: boolean;
   windowMaximized?: boolean;
+  windowPaused?: boolean;
   productionDownloads?: import('./management-contracts').ProductionDownloadState;
   graphicsPack?: import('../main/management/graphics-pack').GraphicsPackState;
   externalMod?: {
@@ -162,6 +167,7 @@ export interface LauncherApi {
   onRuntimePreparation(listener: (state: import('./runtime-contracts').RuntimePreparationState) => void): () => void;
   onServerStatus(listener: (state: import('./server-contracts').ServerLiveStatus) => void): () => void;
   onGameState(listener: (state: GameLifecycleSnapshot) => void): () => void;
+  onWindowVisibility(listener: (state: WindowVisibilityState) => void): () => void;
   onOperationProgress(listener: (state: OperationProgress | null) => void): () => void;
   onPreDownload(listener: (state: PreDownloadState) => void): () => void;
   downloadServerFiles(): Promise<Dashboard>;

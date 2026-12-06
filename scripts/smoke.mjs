@@ -68,6 +68,7 @@ const expectedPreloadKeys = [
   'onRuntimePreparation',
   'onServerStatus',
   'onGameState',
+  'onWindowVisibility',
   'onOperationProgress',
   'onPreDownload',
   'downloadGraphicsPack',

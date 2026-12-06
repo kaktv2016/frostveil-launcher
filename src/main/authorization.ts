@@ -22,6 +22,8 @@ const ALLOWED_SETTINGS_KEYS = new Set([
   'notificationSound',
   'discordRpc',
   'reducedMotion',
+  'lowPerformanceMode',
+  'startupAnimation',
   'windowBounds',
 ]);
 
@@ -38,6 +40,8 @@ const ALLOWED_PREFERENCE_PATCH_KEYS = new Set([
   'notificationSound',
   'discordRpc',
   'reducedMotion',
+  'lowPerformanceMode',
+  'startupAnimation',
   'windowBounds',
 ]);
 
@@ -113,6 +117,8 @@ export function validateSettings(raw: unknown): Settings {
     'notificationSound',
     'discordRpc',
     'reducedMotion',
+    'lowPerformanceMode',
+    'startupAnimation',
   ] as const;
   for (const field of boolFields) {
     if (value[field] !== undefined) {
