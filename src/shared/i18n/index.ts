@@ -39,6 +39,13 @@ const UPDATE_MESSAGE_MAP: ReadonlyArray<[RegExp, I18nKey]> = [
 
 export function localizeUpdateMessage(lang: Language, raw?: string): string {
   if (!raw) return '';
+  const aheadMatch = raw.match(/local build is newer than.*?\(v([0-9]+\.[0-9]+\.[0-9]+[^)]*)\)/i);
+  if (aheadMatch?.[1]) {
+    return t(lang, 'update.msg.devBuildAhead', {version: aheadMatch[1]});
+  }
+  if (/wait briefly before checking again/i.test(raw)) {
+    return t(lang, 'update.throttledRetry');
+  }
   for (const [pattern, key] of UPDATE_MESSAGE_MAP) {
     if (pattern.test(raw)) return t(lang, key);
   }

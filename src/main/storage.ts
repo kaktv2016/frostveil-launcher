@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import {accessSync, constants as fsConstants, lstatSync, mkdirSync} from 'node:fs';
 import path from 'node:path';
 import {contained, noLinks, checkExistingAncestors} from './files';
+import {gcCasCache} from './cas/client';
 import type {
   CleanableStorageCategoryId,
   StorageCategory,
@@ -46,6 +47,7 @@ export const CLEANABLE_CATEGORIES: readonly CleanableStorageCategoryId[] = [
   'graphics-source-downloads',
   'graphics-repair-staging',
   'runtime-tools',
+  'cas-cache',
 ];
 
 const CLEANABLE_SET = new Set<string>(CLEANABLE_CATEGORIES);
@@ -217,6 +219,36 @@ export async function inspectStorage(
     }
   }
 
+  // CAS cache accounting (separating GC-reclaimable unreferenced blobs from active/rollback/pre-download protected data)
+  const casRoot = path.join(root, 'cache', 'cas');
+  const casPreDownloadRoot = path.join(root, 'cache', 'cas-predownload');
+  const casCleanable: Tally = {bytes: 0, files: 0};
+  const casProtected: Tally = {bytes: 0, files: 0};
+  const casPreDownload: Tally = await measureTree(root, casPreDownloadRoot, counter);
+  if (await exists(casRoot)) {
+    const casTotal = await measureTree(root, casRoot, counter);
+    try {
+      const gcPreview = await gcCasCache({
+        cacheDir: casRoot,
+        preDownloadDir: casPreDownloadRoot,
+        dryRun: true,
+      });
+      casCleanable.bytes = gcPreview.bytesReclaimed;
+      casCleanable.files = gcPreview.reclaimableBlobs.length;
+      casProtected.bytes = Math.max(0, casTotal.bytes - casCleanable.bytes);
+      casProtected.files = Math.max(0, casTotal.files - casCleanable.files);
+    } catch {
+      addTally(casProtected, casTotal);
+    }
+  }
+  const cacheDir = path.join(root, 'cache');
+  if (await exists(cacheDir)) {
+    for (const entry of await fs.readdir(cacheDir, {withFileTypes: true})) {
+      if (entry.isSymbolicLink() || entry.name === 'cas' || entry.name === 'cas-predownload') continue;
+      addTally(protectedOther, await measureTree(root, path.join(cacheDir, entry.name), counter));
+    }
+  }
+
   // Remaining protected top-level entries (user-data, recipes, settings, history, backups, etc.)
   const accountedTop = new Set([
     'r2-cache',
@@ -224,6 +256,7 @@ export async function inspectStorage(
     'graphics-source-repair',
     'runtime-tools',
     'managed-installations',
+    'cache',
   ]);
   for (const entry of await fs.readdir(root, {withFileTypes: true})) {
     if (entry.isSymbolicLink() || accountedTop.has(entry.name)) continue;
@@ -263,6 +296,34 @@ export async function inspectStorage(
       files: runtimeTools.files,
       cleanable: true,
     },
+    ...(casCleanable.bytes > 0 || casProtected.bytes > 0 || casPreDownload.bytes > 0
+      ? [
+          {
+            id: 'cas-cache' as const,
+            label: 'แคชเนื้อหา CAS ที่ล้างได้',
+            description: 'บล็อก CAS ที่ไม่ได้ใช้งานแล้ว ระบบจะปกป้องบล็อกที่กำลังใช้งานและบล็อกสำหรับ Rollback เสมอ',
+            bytes: casCleanable.bytes,
+            files: casCleanable.files,
+            cleanable: true,
+          },
+          {
+            id: 'cas-predownload' as const,
+            label: 'พื้นที่เตรียมดาวน์โหลดล่วงหน้า (Pre-Download)',
+            description: 'ไฟล์แพตช์อนาคตที่พักไว้แยกต่างหากโดยไม่แตะตัวเกมปัจจุบัน',
+            bytes: casPreDownload.bytes,
+            files: casPreDownload.files,
+            cleanable: false,
+          },
+          {
+            id: 'cas-protected' as const,
+            label: 'บล็อก CAS ที่ปกป้องสำหรับ Rollback/ใช้งานอยู่',
+            description: 'บล็อกและบัญชีลายเซ็น CAS ที่จำเป็นต่อการคืนค่าและป้องกันการลดเวอร์ชัน',
+            bytes: casProtected.bytes,
+            files: casProtected.files,
+            cleanable: false,
+          },
+        ]
+      : []),
     {
       id: 'runtime-backups',
       label: 'ไฟล์สำรองต้นฉบับ (Restore Backups)',
@@ -433,6 +494,19 @@ export async function cleanStorageCache(
       if (await exists(dir)) {
         await noLinks(dir);
         addTally(freed, await safeUnlinkTree(root, dir, skipInFlight));
+      }
+      cleaned.push(category);
+    } else if (category === 'cas-cache') {
+      const casDir = path.join(root, 'cache', 'cas');
+      if (await exists(casDir)) {
+        await noLinks(casDir);
+        const gc = await gcCasCache({
+          cacheDir: casDir,
+          preDownloadDir: path.join(root, 'cache', 'cas-predownload'),
+          dryRun: false,
+        });
+        freed.bytes += gc.bytesReclaimed;
+        freed.files += gc.deletedBlobs.length;
       }
       cleaned.push(category);
     }

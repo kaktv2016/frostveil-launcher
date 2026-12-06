@@ -19,10 +19,26 @@ export {
   type CasGcReport,
   type CasPlannedDownload,
   type CasPlannedRemoval,
+  type CasRecoveryReport,
   type CasStatCacheEntry,
   type CasSyncPlan,
   type CasTransactionJournal,
 } from './client';
+export {
+  CasAvailabilityError,
+  CasSecurityRejectionError,
+  PRODUCTION_CAS_CONFIG,
+  fetchSignedCasManifest,
+  resolveCasDistributionConfig,
+  validateCasBaseUrl,
+  type CasDistributionConfig,
+  type ResolveCasConfigInput,
+} from './distribution-config';
+export {
+  CasRuntimeCoordinator,
+  type CasPlaySyncOutcome,
+  type CasRuntimeCoordinatorOptions,
+} from './runtime-coordinator';
 export {
   CasPreDownloadService,
   type CasPreDownloadServiceOptions,

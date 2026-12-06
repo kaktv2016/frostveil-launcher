@@ -2,11 +2,14 @@ export type CleanableStorageCategoryId =
   | 'r2-cache'
   | 'graphics-source-downloads'
   | 'graphics-repair-staging'
-  | 'runtime-tools';
+  | 'runtime-tools'
+  | 'cas-cache';
 
 export type ProtectedStorageCategoryId =
   | 'runtime-backups'
   | 'runtime-staging'
+  | 'cas-predownload'
+  | 'cas-protected'
   | 'protected-metadata';
 
 export type StorageCategoryId = CleanableStorageCategoryId | ProtectedStorageCategoryId;

@@ -32,6 +32,7 @@ export interface NsisEngineOptions {
  storageDir?:string;
  installedVersion?:string;
  installDirectory?:string;
+ allowDevBuildAhead?:boolean;
  now?:()=>number;
  runHandoffInstaller?:(handoffFile:string,args:string[])=>Promise<void>;
 }
@@ -125,16 +126,18 @@ export class NsisEngine extends EventEmitter implements UpdateEngine {
    if(!manifestAsset)throw Object.assign(Error('Release is missing signed launcher update manifest'),{code:'ERR_UPDATER_UNSIGNED_METADATA'});
    const envelope=await this.transport.json('/releases/assets/'+manifestAsset.id,this.controller.signal,manifestAsset.size,manifestAsset.size);
    if(Object.keys(this.source.keys).length>0){
-    const authenticated=authenticateLauncherUpdate(envelope,this.source,rawRelease,this.installedVersion,this.now);
+    const authenticated=authenticateLauncherUpdate(envelope,this.source,rawRelease,this.installedVersion,this.now,{allowDevBuildAhead:Boolean(this.options.allowDevBuildAhead)});
     await this.ledger.check(authenticated);
-    this.authenticated=authenticated;
+    // Security invariant: never arm download/install when published release is older than installed build.
+    this.authenticated=authenticated.aheadOfPublishedRelease?undefined:authenticated;
     this.info={
      version:authenticated.manifest.version,
      files:[{url:authenticated.manifest.installer.assetName,sha512:authenticated.manifest.installer.sha512,size:authenticated.manifest.installer.size}],
      releaseNotes:authenticated.manifest.releaseNotes,
      keyId:authenticated.manifest.keyId,
      minimumLauncherVersion:authenticated.manifest.minimumLauncherVersion,
-     verifiedManifest:true
+     verifiedManifest:true,
+     aheadOfPublishedRelease:authenticated.aheadOfPublishedRelease
     };
     return this.info;
    }

@@ -23,6 +23,9 @@ export interface RedactedSupportBundle {
     resourceSaver?: boolean;
     downloadLimitKBps?: number;
     discordRpc?: boolean;
+    reducedMotion?: boolean;
+    lowPerformanceMode?: boolean;
+    startupAnimation?: boolean;
     hasDirectory: boolean;
   };
   gameLifecycle?: {
@@ -84,6 +87,9 @@ export function buildRedactedSupportBundle(
       resourceSaver: state.settings.resourceSaver,
       downloadLimitKBps: state.settings.downloadLimitKBps,
       discordRpc: state.settings.discordRpc,
+      reducedMotion: state.settings.reducedMotion,
+      lowPerformanceMode: state.settings.lowPerformanceMode,
+      startupAnimation: state.settings.startupAnimation,
       hasDirectory: Boolean(state.settings.directory),
     },
     gameLifecycle: state.gameLifecycle
@@ -145,17 +151,10 @@ export function buildDiagnosticSummaryText(state: Dashboard): string {
   return lines.join('\n');
 }
 
-export async function writeRedactedSupportBundle(
-  destinationPath: string,
+export function serializeRedactedSupportBundle(
   state: Dashboard,
   extraLogLines: string[] = []
-): Promise<{path: string; bytes: number}> {
-  if (!path.isAbsolute(destinationPath)) throw Error('Export destination must be an absolute path');
-  try {
-    await noLinks(destinationPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+): {json: string; bytes: number; redactionPolicy: string} {
   const bundle = buildRedactedSupportBundle(state, extraLogLines);
   let serialized = JSON.stringify(bundle, null, 2);
   let buf = Buffer.from(serialized, 'utf8');
@@ -167,6 +166,21 @@ export async function writeRedactedSupportBundle(
   if (buf.length > MAX_SUPPORT_BUNDLE_BYTES) {
     throw Error('Support bundle exceeds 2 MiB maximum size bound');
   }
-  await fs.writeFile(destinationPath, buf);
-  return {path: destinationPath, bytes: buf.length};
+  return {json: serialized, bytes: buf.length, redactionPolicy: bundle.redactionPolicy};
+}
+
+export async function writeRedactedSupportBundle(
+  destinationPath: string,
+  state: Dashboard,
+  extraLogLines: string[] = []
+): Promise<{path: string; bytes: number}> {
+  if (!path.isAbsolute(destinationPath)) throw Error('Export destination must be an absolute path');
+  try {
+    await noLinks(destinationPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const {json, bytes} = serializeRedactedSupportBundle(state, extraLogLines);
+  await fs.writeFile(destinationPath, json, 'utf8');
+  return {path: destinationPath, bytes};
 }

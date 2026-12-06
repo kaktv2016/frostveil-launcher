@@ -1,6 +1,8 @@
 import React, {useEffect} from 'react';
 import {HardDrive, Trash2} from 'lucide-react';
+import type {Language} from '../shared/lifecycle';
 import type {CleanableStorageCategoryId, StorageSummary} from '../shared/storage-contracts';
+import {t} from '../shared/i18n';
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + ' GB';
@@ -10,11 +12,13 @@ function formatBytes(bytes: number): string {
 }
 
 export function StoragePanel({
+  lang = 'th',
   state,
   busy,
   onInspect,
   onClean,
 }: {
+  lang?: Language;
   state?: StorageSummary;
   busy: boolean;
   onInspect: () => void;
@@ -28,36 +32,54 @@ export function StoragePanel({
   const protectedPct = state ? Math.min(100, (state.protectedBytes / totalBarBase) * 100) : 0;
   const reclaimPct = state ? Math.min(100 - protectedPct, (state.reclaimableBytes / totalBarBase) * 100) : 0;
 
+  const catLabel = (id: string, fallback: string) => {
+    const key = `storage.cat.${id}.label`;
+    const translated = t(lang, key);
+    return translated === key ? fallback : translated;
+  };
+  const catDesc = (id: string, fallback: string) => {
+    const key = `storage.cat.${id}.desc`;
+    const translated = t(lang, key);
+    return translated === key ? fallback : translated;
+  };
+
   return (
     <section className="fv-surface-block" data-testid="storage-dashboard">
       <div className="section-title">
         <div>
-          <span className="eyebrow">STORAGE &amp; CACHE MANAGEMENT</span>
+          <span className="eyebrow">{t(lang, 'storage.eyebrow')}</span>
           <h3 className="fv-icon-heading">
             <HardDrive size={15} strokeWidth={1.7} className="fv-ice-icon" aria-hidden="true" />
-            พื้นที่จัดเก็บของ Launcher
+            {t(lang, 'storage.title')}
           </h3>
         </div>
         <div className="actions fv-compact-actions">
-          <button type="button" className="secondary" disabled={busy} onClick={onInspect}>
-            คำนวณพื้นที่ใหม่
+          <button
+            type="button"
+            className="secondary"
+            data-testid="storage-recalculate-btn"
+            disabled={busy}
+            onClick={onInspect}
+          >
+            {t(lang, 'storage.recalculate')}
           </button>
           <button
             type="button"
             className="primary"
+            data-testid="storage-clean-all-btn"
             disabled={busy || !state || state.reclaimableBytes === 0}
             onClick={() => onClean()}
           >
             <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
             {state && state.reclaimableBytes > 0
-              ? `ล้างแคชที่ปลอดภัย (${formatBytes(state.reclaimableBytes)})`
-              : 'ไม่มีแคชค้างให้ล้าง'}
+              ? t(lang, 'storage.cleanSafe', {size: formatBytes(state.reclaimableBytes)})
+              : t(lang, 'storage.noCache')}
           </button>
         </div>
       </div>
 
       {!state ? (
-        <p className="muted">กำลังคำนวณพื้นที่จัดเก็บ…</p>
+        <p className="muted">{t(lang, 'storage.calculating')}</p>
       ) : (
         <>
           <p className="path">{state.storageDirectory}</p>
@@ -67,27 +89,34 @@ export function StoragePanel({
             <div className="fv-storage-seg reclaimable" style={{width: `${reclaimPct}%`}} />
           </div>
           <p className="fv-tabular">
-            ใช้งานทั้งหมด <strong>{formatBytes(state.totalBytes)}</strong> · ล้างแคชได้ปลอดภัย{' '}
-            <strong className="ok">{formatBytes(state.reclaimableBytes)}</strong> · ปกป้องไว้สำหรับ Restore/ระบบ{' '}
+            {t(lang, 'storage.summaryUsed')} <strong>{formatBytes(state.totalBytes)}</strong> ·{' '}
+            {t(lang, 'storage.summaryReclaimable')}{' '}
+            <strong className="ok">{formatBytes(state.reclaimableBytes)}</strong> ·{' '}
+            {t(lang, 'storage.summaryProtected')}{' '}
             <strong>{formatBytes(state.protectedBytes)}</strong>
-            {state.freeDiskBytes > 0 ? ` · พื้นที่ว่างในไดรฟ์ ${formatBytes(state.freeDiskBytes)}` : ''}
+            {state.freeDiskBytes > 0
+              ? ` · ${t(lang, 'storage.summaryFreeDisk', {size: formatBytes(state.freeDiskBytes)})}`
+              : ''}
           </p>
           {state.lastCleanup && (
             <p className="ok" role="status">
-              ✓ ล้างแคชล่าสุดเรียบร้อย คืนพื้นที่ได้ {formatBytes(state.lastCleanup.freedBytes)} (
-              {state.lastCleanup.removedFiles.toLocaleString()} ไฟล์) · ไฟล์สำรอง Restore และ HMAC Journals ยังอยู่ครบ
+              {t(lang, 'storage.lastCleanup', {
+                size: formatBytes(state.lastCleanup.freedBytes),
+                files: state.lastCleanup.removedFiles.toLocaleString(),
+              })}
             </p>
           )}
           <div className="file-list">
             {state.categories.map(cat => (
-              <div key={cat.id} className="fv-storage-cat-row">
+              <div key={cat.id} className="fv-storage-cat-row" data-testid={`storage-cat-${cat.id}`}>
                 <div className="fv-storage-cat-info">
-                  <strong>{cat.label}</strong>{' '}
+                  <strong>{catLabel(cat.id, cat.label)}</strong>{' '}
                   <small className={cat.cleanable ? 'ok' : 'muted'}>
-                    {cat.cleanable ? '· ล้างแคชได้' : '· ปกป้องไว้'}
+                    {cat.cleanable ? t(lang, 'storage.badgeCleanable') : t(lang, 'storage.badgeProtected')}
                   </small>
                   <div className="muted fv-storage-cat-desc">
-                    {cat.description} ({cat.files.toLocaleString()} ไฟล์)
+                    {catDesc(cat.id, cat.description)}{' '}
+                    {t(lang, 'storage.filesCount', {count: cat.files.toLocaleString()})}
                   </div>
                 </div>
                 <div className="fv-storage-cat-actions">
@@ -96,10 +125,11 @@ export function StoragePanel({
                     <button
                       type="button"
                       className="secondary"
+                      data-testid={`storage-clean-${cat.id}`}
                       disabled={busy || cat.bytes === 0}
                       onClick={() => onClean([cat.id as CleanableStorageCategoryId])}
                     >
-                      ล้างแคชนี้
+                      {t(lang, 'storage.cleanCategory')}
                     </button>
                   )}
                 </div>

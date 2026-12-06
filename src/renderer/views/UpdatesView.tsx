@@ -78,9 +78,10 @@ export function UpdatesView(props: UpdatesViewProps) {
             <button
               type="button"
               className="ghost-link"
+              data-testid="updates-releases-link"
               onClick={() => props.onOpenCommunityLink(communityFeed.links.rules!)}
             >
-              GitHub Releases
+              {t(lang, 'updates.githubReleases')}
               <ExternalLink size={12} strokeWidth={1.7} aria-hidden="true" />
             </button>
           )}
@@ -95,18 +96,25 @@ export function UpdatesView(props: UpdatesViewProps) {
               <ShieldCheck size={15} strokeWidth={1.8} className="fv-ice-icon" aria-hidden="true" />
               <strong>{t(lang, 'updates.ribbonTitle')}</strong>
               <span className="fv-chip fv-tabular">v{data?.version ?? '0.2.0'}</span>
-              <span className="fv-chip">{updateState?.state ?? 'idle'}</span>
+              <span className="fv-chip" data-testid="updater-state-chip">{updateState?.state ?? 'idle'}</span>
               {updateState?.availableVersion && (
-                <span className="fv-chip fv-tabular">Latest: v{updateState.availableVersion}</span>
+                <span className="fv-chip fv-tabular">
+                  {t(lang, 'updates.latestChip', {version: updateState.availableVersion})}
+                </span>
               )}
               <span className="fv-chip">
                 Ed25519: {updateState?.publisherTrust ?? 'unconfigured'}
               </span>
             </div>
-            <p className="fv-ribbon-msg">{localizeUpdateMessage(lang, updateState?.message)}</p>
+            <p className="fv-ribbon-msg" data-testid="updater-status-message">{localizeUpdateMessage(lang, updateState?.message)}</p>
             {updateState?.progress && (
               <div className="fv-ribbon-progress">
-                <progress aria-label="Download progress" max="100" value={updateState.progress.percent} className="fv-native-progress" />
+                <progress
+                  aria-label={t(lang, 'updates.downloadProgressAria')}
+                  max="100"
+                  value={updateState.progress.percent}
+                  className="fv-native-progress"
+                />
                 <span className="muted fv-tabular">
                   {updateState.progress.percent.toFixed(1)}% · {updateState.progress.transferred.toLocaleString()} /{' '}
                   {updateState.progress.total.toLocaleString()} B · {updateState.progress.bytesPerSecond.toLocaleString()} B/s
@@ -117,25 +125,49 @@ export function UpdatesView(props: UpdatesViewProps) {
 
           <div className="fv-update-ribbon-actions">
             {!['downloading', 'installing', 'downloaded', 'deferred'].includes(updateState?.state ?? '') && (
-              <button type="button" className="secondary" disabled={busy} onClick={props.onCheckUpdate}>
+              <button
+                type="button"
+                className="secondary"
+                data-testid="check-updates-btn"
+                disabled={busy}
+                onClick={props.onCheckUpdate}
+              >
                 <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
-                {updateState?.state === 'error' ? 'Retry / Check for Updates' : 'Check for Updates'}
+                {updateState?.state === 'error' ? t(lang, 'updates.retryCheckBtn') : t(lang, 'updates.checkBtn')}
               </button>
             )}
             {updateState?.canDownload && (
-              <button type="button" className="primary" disabled={busy} onClick={props.onDownloadUpdate}>
+              <button
+                type="button"
+                className="primary"
+                data-testid="download-update-btn"
+                disabled={busy}
+                onClick={props.onDownloadUpdate}
+              >
                 <Download size={13} strokeWidth={1.8} aria-hidden="true" />
-                Download Update
+                {t(lang, 'updates.downloadBtn')}
               </button>
             )}
             {updateState?.canInstall && (
-              <button type="button" className="primary" disabled={busy} onClick={props.onInstallUpdate}>
-                Restart &amp; Update
+              <button
+                type="button"
+                className="primary"
+                data-testid="install-update-btn"
+                disabled={busy}
+                onClick={props.onInstallUpdate}
+              >
+                {t(lang, 'updates.installBtn')}
               </button>
             )}
             {updateState?.state === 'downloaded' && (
-              <button type="button" className="secondary" disabled={busy} onClick={props.onDeferUpdate}>
-                Later
+              <button
+                type="button"
+                className="secondary"
+                data-testid="defer-update-btn"
+                disabled={busy}
+                onClick={props.onDeferUpdate}
+              >
+                {t(lang, 'updates.laterBtn')}
               </button>
             )}
           </div>
@@ -143,15 +175,15 @@ export function UpdatesView(props: UpdatesViewProps) {
           {data?.devMode && (
             <div className="fv-ribbon-dev-channel">
               <label>
-                Channel:{' '}
+                {t(lang, 'updates.channelLabel')}{' '}
                 <select
                   disabled={busy}
                   value={data?.settings.channel ?? 'stable'}
                   onChange={e => props.onSetChannel(e.target.value as Channel)}
                 >
-                  <option value="stable">Stable</option>
+                  <option value="stable">{t(lang, 'updates.channelStable')}</option>
                   <option value="beta" disabled>
-                    Beta — disabled
+                    {t(lang, 'updates.channelBetaDisabled')}
                   </option>
                 </select>
               </label>
@@ -188,7 +220,7 @@ export function UpdatesView(props: UpdatesViewProps) {
               </p>
               {updateState?.releaseNotes && (
                 <div className="fv-editorial-release-notes">
-                  <span className="eyebrow">RELEASE NOTES</span>
+                  <span className="eyebrow">{t(lang, 'updates.releaseNotesEyebrow')}</span>
                   <p className="release-notes">{updateState.releaseNotes}</p>
                 </div>
               )}
@@ -213,7 +245,7 @@ export function UpdatesView(props: UpdatesViewProps) {
                           className="fv-inline-link"
                           onClick={() => props.onOpenCommunityLink(item.url!)}
                         >
-                          {lang === 'th' ? 'อ่านเพิ่มเติม' : 'Read more'}
+                          {t(lang, 'updates.readMore')}
                           <ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
                         </button>
                       )}
@@ -228,6 +260,7 @@ export function UpdatesView(props: UpdatesViewProps) {
           <aside className="fv-editorial-sidebar">
             <h3 className="fv-section-label">{t(lang, 'updates.managedPacksTitle')}</h3>
             <DownloadPanel
+              lang={lang}
               state={data?.productionDownloads}
               external={data?.externalMod}
               graphicsPack={data?.graphicsPack}

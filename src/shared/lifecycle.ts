@@ -54,6 +54,7 @@ export interface OperationProgress {
   etaSeconds: number | null;
   measurable: boolean;
   pausable: boolean;
+  cancellable?: boolean;
   paused: boolean;
   messageKey?: string;
   message: string;
@@ -146,10 +147,13 @@ export interface CommunityFeedState {
   links: CommunityLinks;
 }
 
+export type DiscordPresenceStatusKey = 'disabled' | 'awaiting-app-id' | 'connected' | 'not-detected';
+
 export interface DiscordPresenceState {
   enabled: boolean;
   configured: boolean;
   connected: boolean;
+  statusKey?: DiscordPresenceStatusKey;
   statusText: string;
 }
 

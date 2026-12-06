@@ -60,6 +60,7 @@ const expectedPreloadKeys = [
   'cancelPreDownload',
   'applyPreDownload',
   'copyDiagnosticSummary',
+  'previewSupportBundle',
   'exportSupportBundle',
   'openGameFolder',
   'openLogsFolder',
@@ -149,16 +150,16 @@ try {
   await window.getByTestId('storage-dashboard').waitFor();
   await window.getByTestId('steam-verify-guide').waitFor();
   assert.equal(await window.getByRole('button', {name: 'คืนชุดก่อนติดตั้ง Frostveil'}).count(), 0);
-  await window.getByRole('button', {name: 'Create Baseline Backup', exact: true}).click();
-  await window.getByText(/VERIFIED · 1 files/).waitFor();
+  await window.getByTestId('create-baseline-backup-btn').click();
+  await window.getByTestId('baseline-backup-receipt').waitFor();
   const snapshot = await window.evaluate(() => window.launcher.status());
   assert.equal(snapshot.backup.verified, true);
-  await window.getByRole('button', {name: 'Select folder', exact: true}).click();
+  await window.getByTestId('install-select-folder-btn').click();
 
   // Updates tab (devMode active in smoke fixture)
   await window.locator('button[data-tab="Updates"]').click();
   await window.getByTestId('production-download-panel').waitFor();
-  await expect(window.getByRole('button', {name: 'Download & Install Server Files', exact: true})).toBeEnabled();
+  await expect(window.getByTestId('download-server-files-btn')).toBeEnabled();
   await assert.rejects(() => window.evaluate(() => window.launcher.downloadServerFiles()));
   await assert.rejects(() => window.evaluate(() => window.launcher.openSkyUISource()));
   await assert.rejects(() => window.evaluate(() => window.launcher.inspectSkyUI()));
@@ -279,24 +280,37 @@ try {
   await window.getByTestId('distribution-status').filter({hasText: 'Local network sandbox passed'}).waitFor({timeout: 60000});
 
   await assert.rejects(() => window.evaluate(() => window.launcher.setChannel('beta')));
-  await window.getByRole('button', {name: 'Check for Updates', exact: true}).click();
-  await window.getByText('available', {exact: true}).waitFor();
-  await window.getByRole('button', {name: 'Download Update', exact: true}).click();
-  await window.getByText('downloaded', {exact: true}).waitFor();
-  await window.getByRole('button', {name: 'Later', exact: true}).click();
-  await window.getByText('deferred', {exact: true}).waitFor();
+  await window.getByTestId('check-updates-btn').click();
+  await expect(window.getByTestId('updater-state-chip')).toHaveText('available');
+  await window.getByTestId('download-update-btn').click();
+  await expect(window.getByTestId('updater-state-chip')).toHaveText('downloaded');
+  await window.getByTestId('defer-update-btn').click();
+  await expect(window.getByTestId('updater-state-chip')).toHaveText('deferred');
   await assert.rejects(() => window.evaluate(() => window.launcher.installUpdate()));
 
-  // Diagnostics tab + redacted copy summary
+  // Diagnostics tab + redacted copy summary + Support Bundle preview modal (with V3 settings + FocusTrap)
   await window.locator('button[data-tab="Diagnostics"]').click();
   await window.getByTestId('support-tools').waitFor();
   const summaryRes = await window.evaluate(() => window.launcher.copyDiagnosticSummary());
   assert.equal(summaryRes.ok, true);
   assert.ok(summaryRes.summary.includes('Frostveil Launcher'));
+  await window.getByTestId('export-bundle-btn').click();
+  await window.getByTestId('support-preview-modal').waitFor({state: 'visible'});
+  const previewJson = await window.getByTestId('support-preview-json').textContent();
+  assert.ok(previewJson && previewJson.includes('"lowPerformanceMode"'));
+  assert.ok(previewJson.includes('"reducedMotion"'));
+  assert.ok(previewJson.includes('"startupAnimation"'));
+  await window.keyboard.press('Tab');
+  const focusInsidePreview = await window.evaluate(() =>
+    Boolean(document.activeElement?.closest('[data-testid="support-preview-modal"]'))
+  );
+  assert.equal(focusInsidePreview, true);
+  await window.keyboard.press('Escape');
+  await expect(window.getByTestId('support-preview-modal')).toBeHidden();
 
   // Dashboard: contextual error (zero raw Electron IPC prefix!) + Smart Play running state push
   await window.locator('button[data-tab="Dashboard"]').click();
-  await window.getByRole('button', {name: /PLAY SKYRIM RP/}).click();
+  await window.getByTestId('play-cta').click();
   const alertEl = window.getByTestId('actionable-error');
   await alertEl.waitFor({state: 'visible'});
   const alertText = await alertEl.textContent();
@@ -321,14 +335,20 @@ try {
       updatedAt: new Date().toISOString(),
     });
   });
-  const closeCta = window.getByRole('button', {name: /CLOSE GAME/});
+  const closeCta = window.getByTestId('play-cta');
   await expect(closeCta).toBeEnabled();
   await expect(closeCta).toHaveClass(/danger/);
-  await expect(window.getByRole('button', {name: 'Return to Game'})).toBeVisible();
+  await expect(window.getByTestId('return-to-game-btn')).toBeVisible();
   await closeCta.click();
-  await expect(window.getByRole('dialog')).toBeVisible();
+  await expect(window.getByTestId('close-confirm-modal')).toBeVisible();
+  await window.keyboard.press('Tab');
+  await window.keyboard.press('Tab');
+  const focusInsideCloseModal = await window.evaluate(() =>
+    Boolean(document.activeElement?.closest('[data-testid="close-confirm-modal"]'))
+  );
+  assert.equal(focusInsideCloseModal, true);
   await window.keyboard.press('Escape');
-  await expect(window.getByRole('dialog')).toBeHidden();
+  await expect(window.getByTestId('close-confirm-modal')).toBeHidden();
 
   // Restore IDLE -> Play re-enables automatically
   await app.evaluate(({BrowserWindow}) => {
@@ -348,7 +368,7 @@ try {
       updatedAt: new Date().toISOString(),
     });
   });
-  await expect(window.getByRole('button', {name: /PLAY SKYRIM RP/})).toBeEnabled();
+  await expect(window.getByTestId('play-cta')).toBeEnabled();
 
   assert.equal(errors.length, 0);
   for (const entry of entries) {

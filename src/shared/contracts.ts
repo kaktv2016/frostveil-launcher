@@ -159,6 +159,7 @@ export interface LauncherApi {
   cancelPreDownload(): Promise<Dashboard>;
   applyPreDownload(): Promise<Dashboard>;
   copyDiagnosticSummary(): Promise<{ok: boolean; summary: string}>;
+  previewSupportBundle(): Promise<{ok: boolean; json: string; bytes: number; redactionPolicy: string}>;
   exportSupportBundle(): Promise<{ok: boolean; cancelled?: boolean; path?: string; bytes?: number}>;
   openGameFolder(): Promise<{ok: boolean}>;
   openLogsFolder(): Promise<{ok: boolean}>;

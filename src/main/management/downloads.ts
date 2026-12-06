@@ -15,10 +15,17 @@ import type {ProductionDownloadState} from '../../shared/management-contracts';
 import type {Profile} from '../../shared/contracts';
 import {planActivation} from './activation';
 import {readOrderInputs,readPluginHeader} from '../modpack/plugins';
+import {ByteRateLimiter,PauseResumeGate} from '../download-manager';
+
+export interface ProductionDownloadsTransferOptions {
+ limitBytesPerSec?:number;
+ pauseGate?:PauseResumeGate;
+ rateLimiter?:ByteRateLimiter;
+}
 
 /** Main owns target selection; only authenticated, redistribution-allowed payloads can be installed. */
 export class ProductionDownloads {
- private state:ProductionDownloadState={phase:'idle',message:'Download signed server files before choosing whether to install them.',signature:'UNVERIFIED',installed:false,files:[],externalRequirements:0,bytes:0,totalBytes:0};
+ private state:ProductionDownloadState={phase:'idle',message:'Download signed server files before choosing whether to install them.',signature:'UNVERIFIED',installed:false,files:[],externalRequirements:0,bytes:0,totalBytes:0,bytesPerSecond:0,pausable:false,cancellable:false};
  private grant?:SandboxGrant;
  private controller?:AbortController;
  private lastBundle?:ReturnType<typeof authenticateRelease>;
@@ -27,11 +34,36 @@ export class ProductionDownloads {
  private listeners=new Set<(state:ProductionDownloadState)=>void>();
  private disposed=false;
  private preparing=false;
+ private committing=false;
  private cancellation=0;
+ private readonly pauseGate:PauseResumeGate;
+ private readonly rateLimiter:ByteRateLimiter;
  private checkCancellation(version:number){if(this.disposed||this.cancellation!==version)throw Error('Server file preparation cancelled');}
- constructor(private storage:string,private version:string,private source:DistributionSource=productionSource,private providerFactory?:()=>GitHubDistributionProvider,private running:()=>Promise<boolean>=async()=>false){
+ constructor(private storage:string,private version:string,private source:DistributionSource=productionSource,private providerFactory?:()=>GitHubDistributionProvider,private running:()=>Promise<boolean>=async()=>false,transferOptions:ProductionDownloadsTransferOptions={}){
   if(!this.providerFactory){this.isDefaultProvider=true;this.providerFactory=()=>new GitHubDistributionProvider();}
+  this.pauseGate=transferOptions.pauseGate??new PauseResumeGate();
+  this.rateLimiter=transferOptions.rateLimiter??new ByteRateLimiter(transferOptions.limitBytesPerSec??0);
  }
+ pause():boolean{
+  if(this.committing)return false;
+  this.pauseGate.pause();
+  if(this.state.phase==='downloading'){
+   this.update({phase:'paused',bytesPerSecond:0,pausable:true,cancellable:true,message:'Server pack download paused; authenticated partial evidence retained.'});
+  }
+  return true;
+ }
+ resume():void{
+  this.pauseGate.resume();
+  if(this.state.phase==='paused'){
+   this.update({phase:'downloading',pausable:true,cancellable:true,message:'Resuming verified server pack download…'});
+  }
+ }
+ isPaused():boolean{return this.pauseGate.isPaused();}
+ isCommitting():boolean{return this.committing;}
+ setMaxBytesPerSecond(bytesPerSecond:number):void{
+  this.rateLimiter.setLimit(Number.isFinite(bytesPerSecond)&&bytesPerSecond>0?bytesPerSecond:0);
+ }
+ getMaxBytesPerSecond():number{return this.rateLimiter.getLimit();}
  snapshot():ProductionDownloadState{return structuredClone(this.state);}
  subscribe(listener:(state:ProductionDownloadState)=>void){this.listeners.add(listener);return()=>{this.listeners.delete(listener);};}
  private update(patch:Partial<ProductionDownloadState>){if(this.disposed)return;this.state={...this.state,...patch};for(const listener of this.listeners){try{listener(this.snapshot());}catch{/* UI listeners cannot affect acquisition. */}}}
@@ -93,12 +125,23 @@ export class ProductionDownloads {
    for(const file of bundle.manifest.files)if(file.package&&(!needs||await needs(file)))wanted.add(file.package.sha256);
    const packages=bundle.packages.filter(p=>wanted.has(p.sha256));
    const totalBytes=packages.reduce((n,p)=>n+p.size,0);let completed=0;
-   this.update({phase:'downloading',signature:'AUTHENTICATED',packId:bundle.manifest.packId,version:bundle.manifest.packVersion,release:release.tag_name,totalBytes,externalRequirements:bundle.manifest.files.filter(f=>f.distribution!=='allowed').length,message:'Downloading verified files outside Skyrim. No game files are being changed.'});
-   const downloader=new PackageDownloader(grant,provider.transport,{onProgress:p=>this.update({bytes:completed+p.bytes})});
+   this.update({phase:'downloading',signature:'AUTHENTICATED',packId:bundle.manifest.packId,version:bundle.manifest.packVersion,release:release.tag_name,totalBytes,bytesPerSecond:0,pausable:true,cancellable:true,externalRequirements:bundle.manifest.files.filter(f=>f.distribution!=='allowed').length,message:'Downloading verified files outside Skyrim. No game files are being changed.'});
+   const downloader=new PackageDownloader(grant,provider.transport,{
+    pauseGate:this.pauseGate,
+    rateLimiter:this.rateLimiter,
+    onProgress:p=>this.update({
+     phase:p.state==='paused'?'paused':'downloading',
+     bytes:completed+p.bytes,
+     bytesPerSecond:p.bytesPerSecond,
+     pausable:true,
+     cancellable:true,
+     ...(p.state==='paused'?{message:'Server pack download paused; authenticated partial evidence retained.'}:{})
+    })
+   });
    for(const ref of packages){await downloader.acquire(ref,controller.signal);completed+=ref.size;this.update({bytes:completed,files:[...this.state.files,{name:ref.assetName,size:ref.size,sha256:ref.sha256,verified:true}]});}
-   this.update({phase:'complete',message:'Files downloaded and verified. NOT INSTALLED — review installation separately.',bytes:totalBytes});
-  }catch(e){this.update({phase:controller.signal.aborted?'cancelled':'error',message:controller.signal.aborted?'Download cancelled; verified cache retained.':e instanceof Error?e.message:'Download failed',installed:false});}
-  finally{this.controller=undefined;}
+   this.update({phase:'complete',pausable:false,cancellable:false,bytesPerSecond:0,message:'Files downloaded and verified. NOT INSTALLED — review installation separately.',bytes:totalBytes});
+  }catch(e){this.update({phase:controller.signal.aborted?'cancelled':'error',pausable:false,cancellable:false,bytesPerSecond:0,message:controller.signal.aborted?'Download cancelled; verified cache retained.':e instanceof Error?e.message:'Download failed',installed:false});}
+  finally{this.pauseGate.resume();this.controller=undefined;}
   return this.snapshot();
  }
  setInstalled(installed:boolean){if(this.state.installed!==installed)this.update({installed,...(installed&&this.state.phase==='idle'?{message:'Server files & mods (SkyUI) are installed and active.'}:{})});}
@@ -210,7 +253,9 @@ export class ProductionDownloads {
   if(this.state.phase!=='complete')throw Error('Server files download could not be completed: '+this.state.message);
   const bundle=this.lastBundle??await(async()=>{const provider=this.providerFactory!(),release=await provider.resolve(this.source.channel);return authenticateRelease(await provider.envelope(release),this.source,release);})();
   const grant=await this.cache();
-  this.update({phase:'downloading',message:'Installing verified server files & mods (SkyUI) to Skyrim…'});
+  this.committing=true;
+  this.update({phase:'installing',pausable:false,cancellable:false,bytesPerSecond:0,message:'Installing verified server files & mods (SkyUI) to Skyrim…'});
+  try{
   const allowedFiles=bundle.manifest.files.filter(f=>f.distribution==='allowed'&&f.package);
   for(const file of allowedFiles){
    this.checkCancellation(cancellation);
@@ -247,15 +292,16 @@ export class ProductionDownloads {
     try{await fs.writeFile(temporary,Buffer.from(write.bytesBase64,'base64'),{flag:'wx'});checkExistingAncestors(destination);if(await this.running())throw Error('Skyrim or SKSE started; activation stopped');this.checkCancellation(cancellation);await fs.rename(temporary,destination);}finally{await fs.unlink(temporary).catch(()=>{});}
    }
   }
+  }finally{this.committing=false;}
   const verification=await this.inspectInstallation(gameDirectory,orderDirectory);
   this.checkCancellation(cancellation);
-  this.update({phase:'complete',installed:verification.installed,message:verification.installed?'Signed server pack installed and verified. Ready to play.':'Server assets installed; unresolved requirements: '+[...verification.missing,...verification.external,...verification.inactive].join(', ')});
+  this.update({phase:'complete',pausable:false,cancellable:false,bytesPerSecond:0,installed:verification.installed,message:verification.installed?'Signed server pack installed and verified. Ready to play.':'Server assets installed; unresolved requirements: '+[...verification.missing,...verification.external,...verification.inactive].join(', ')});
   return this.snapshot();
  }
  /** Trusted Main supplies an authenticated reference and an existing target capability. */
  async stage(target:SandboxGrant,ref:PackageReference,signal?:AbortSignal){
   if(this.disposed)throw Error('Download service disposed');await checkRoots(target);
-  const source=await new PackageDownloader(await this.cache(),this.providerFactory!().transport).acquire(ref,signal);
+  const source=await new PackageDownloader(await this.cache(),this.providerFactory!().transport,{pauseGate:this.pauseGate,rateLimiter:this.rateLimiter}).acquire(ref,signal);
   const destination=path.join(target.payloads,ref.sha256+'.bin');
   async function verified(file:string){await noLinks(file);const stat=await fs.lstat(file);if(!stat.isFile()||stat.nlink!==1)throw Error('Unsafe staged payload');const h=await hashFile(file,PAYLOAD_LIMIT);if(h.sha256!==ref.sha256||h.size!==ref.size)throw Error('Staged payload hash mismatch');}
   try{await verified(destination);return destination;}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
@@ -263,6 +309,12 @@ export class ProductionDownloads {
   try{await fs.copyFile(source,temporary,fs.constants.COPYFILE_EXCL);await verified(temporary);await checkRoots(target);const handle=await fs.open(temporary,'r+');try{await handle.sync();}finally{await handle.close();}await fs.rename(temporary,destination);await verified(destination);return destination;}
   catch(e){await fs.unlink(temporary).catch(()=>{});throw e;}
  }
- cancel(){this.cancellation++;this.controller?.abort();}
- dispose(){this.cancel();this.disposed=true;this.listeners.clear();}
+ cancel():boolean{
+  if(this.committing)return false;
+  this.cancellation++;
+  this.pauseGate.resume();
+  this.controller?.abort();
+  return true;
+ }
+ dispose(){this.committing=false;this.cancel();this.disposed=true;this.listeners.clear();}
 }

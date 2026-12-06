@@ -1,6 +1,7 @@
-import React, {useEffect, useRef} from 'react';
+import React, {useRef} from 'react';
 import type {Language} from '../shared/lifecycle';
 import {t} from '../shared/i18n';
+import {FocusTrap} from './components/FocusTrap';
 
 /**
  * Preserve DepotDownloader QR modules as crisp SVG rectangles without font gaps
@@ -59,37 +60,23 @@ export function SteamQrModal({
 }) {
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  useEffect(() => {
-    cancelBtnRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCancel();
-      } else if (event.key === 'Tab') {
-        // Keep keyboard focus trapped inside modal
-        event.preventDefault();
-        cancelBtnRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onCancel]);
-
   return (
-    <div className="qr-overlay" role="dialog" aria-modal="true" aria-label="Steam QR sign-in">
-      <div className="qr-modal">
-        <span className="eyebrow">{t(lang, 'qr.eyebrow')}</span>
-        <h3>{t(lang, 'qr.title')}</h3>
-        <p className="muted">{t(lang, 'qr.body')}</p>
-        <div className="qr-svg-wrap">
-          <SteamQrSvg text={authQr} />
+    <div className="qr-overlay" role="dialog" aria-modal="true" aria-label={t(lang, 'qr.eyebrow')} data-testid="steam-qr-modal">
+      <FocusTrap active onEscape={onCancel} initialFocusRef={cancelBtnRef}>
+        <div className="qr-modal">
+          <span className="eyebrow">{t(lang, 'qr.eyebrow')}</span>
+          <h3>{t(lang, 'qr.title')}</h3>
+          <p className="muted">{t(lang, 'qr.body')}</p>
+          <div className="qr-svg-wrap">
+            <SteamQrSvg text={authQr} />
+          </div>
+          <div className="actions" style={{justifyContent: 'center'}}>
+            <button ref={cancelBtnRef} type="button" className="secondary" onClick={onCancel}>
+              {t(lang, 'qr.cancel')}
+            </button>
+          </div>
         </div>
-        <div className="actions" style={{justifyContent: 'center'}}>
-          <button ref={cancelBtnRef} type="button" className="secondary" onClick={onCancel}>
-            {t(lang, 'qr.cancel')}
-          </button>
-        </div>
-      </div>
+      </FocusTrap>
     </div>
   );
 }

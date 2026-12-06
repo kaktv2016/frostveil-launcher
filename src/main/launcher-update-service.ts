@@ -77,14 +77,20 @@ export class LauncherUpdateService {
  async check():Promise<void>{
   if(this.disposed||!this.options.checkEnabled||this.lock||['downloaded','deferred','installing'].includes(this.value.state))return;
   if(this.now()-this.lastCheck<30000){
+   if(this.value.publisherTrust==='rejected'){
+    // Never mask or clear a genuine security/signature/key rejection during throttle cooldown.
+    return;
+   }
    if(this.value.state==='up-to-date'||this.value.state==='idle'){
     this.set({message:'Checked recently — already on latest known release'});
+   }else if(this.value.state==='error'){
+    this.set({message:'Checked recently — wait briefly before checking again'});
    }
    return;
   }
   this.lock=true;this.lastCheck=this.now();this.set({state:'checking',message:'Checking stable public GitHub releases',canDownload:false,canInstall:false,progress:undefined,availableVersion:undefined,releaseNotes:undefined});
   try{
-   const info=await this.engine.check() as {version?:unknown;files?:unknown;releaseNotes?:unknown;keyId?:unknown;minimumLauncherVersion?:unknown}|null;
+   const info=await this.engine.check() as {version?:unknown;files?:unknown;releaseNotes?:unknown;keyId?:unknown;minimumLauncherVersion?:unknown;aheadOfPublishedRelease?:unknown}|null;
    if(this.disposed)return;
    if(!info||typeof info.version!=='string'||!semver.valid(info.version)||semver.prerelease(info.version)||!Array.isArray(info.files)||!info.files.length)throw Error('Invalid update metadata');
    if(info.files.some(file=>!file||typeof file.url!=='string'||!file.url.endsWith('.exe')||typeof file.sha512!=='string'||!/^\S{88}$/.test(file.sha512)))throw Error('Invalid installer metadata');
@@ -94,7 +100,10 @@ export class LauncherUpdateService {
     throw Object.assign(Error('Manual reinstall required for this update'),{code:'ERR_UPDATER_MINIMUM_VERSION'});
    }
    if(!semver.gt(info.version,this.options.version)){
-    this.set({state:'up-to-date',message:'No newer compatible stable release',availableVersion:info.version,keyId,minimumLauncherVersion,publisherTrust:this.options.downloadTrusted?'verified':'unconfigured',verification:this.options.downloadTrusted?'manifest-verified':'unconfigured'});
+    const aheadMsg=info.aheadOfPublishedRelease===true||semver.gt(this.options.version,info.version)
+     ?`Local build is newer than the latest published stable release (v${info.version})`
+     :'No newer compatible stable release';
+    this.set({state:'up-to-date',message:aheadMsg,availableVersion:info.version,keyId,minimumLauncherVersion,publisherTrust:this.options.downloadTrusted?'verified':'unconfigured',verification:this.options.downloadTrusted?'manifest-verified':'unconfigured'});
     return;
    }
    const notes=typeof info.releaseNotes==='string'?info.releaseNotes:Array.isArray(info.releaseNotes)?info.releaseNotes.map(n=>typeof n.note==='string'?n.note:'').join('\n'):'';

@@ -12,6 +12,7 @@ import {
 import {t} from '../shared/i18n';
 import {NORDIC_EASE, PRESS_SPRING} from './motion/tokens';
 import {useMotionRuntime} from './motion/MotionRuntimeContext';
+import {FocusTrap} from './components/FocusTrap';
 
 export interface PlayDockProps {
   lang: Language;
@@ -265,7 +266,7 @@ export function derivePlayDockViewModel(params: {
     showRequestClose: lifecycle.canRequestClose && lifecycle.managed && lifecycle.phase === 'RUNNING_MANAGED',
     showPause: Boolean(operationProgress?.pausable && !operationProgress.paused),
     showResume: Boolean(operationProgress?.pausable && operationProgress.paused),
-    showCancel: Boolean(canCancel ?? (busy || hasActiveOp)),
+    showCancel: Boolean((canCancel ?? (busy || hasActiveOp)) && operationProgress?.cancellable !== false),
     showCrashCard: lifecycle.phase === 'CRASH_SUSPECTED',
   };
 }
@@ -497,6 +498,7 @@ export function PlayDock({
             aria-modal="true"
             aria-labelledby={modalTitleId}
             aria-describedby={modalDescId}
+            data-testid="close-confirm-modal"
             initial={{opacity: 0}}
             animate={{opacity: 1}}
             exit={{opacity: 0}}
@@ -507,39 +509,43 @@ export function PlayDock({
               }
             }}
           >
-            <m.div
-              className="qr-modal fv-modal-left"
-              initial={{opacity: 0, scale: 0.96, y: 8}}
-              animate={{opacity: 1, scale: 1, y: 0}}
-              exit={{opacity: 0, scale: 0.97, y: 6}}
-              transition={{duration: 0.2, ease: NORDIC_EASE}}
-            >
-              <h3 id={modalTitleId} className="fv-modal-title">
-                {t(lang, 'play.closeConfirmTitle')}
-              </h3>
-              <p id={modalDescId} className="muted fv-modal-body">
-                {t(lang, 'play.closeConfirmBody')}
-              </p>
-              <div className="actions fv-modal-actions">
-                <button
-                  ref={cancelBtnRef}
-                  type="button"
-                  className="secondary"
-                  onClick={() => setConfirmCloseOpen(false)}
-                >
-                  {t(lang, 'play.closeConfirmNo')}
-                </button>
-                <button
-                  type="button"
-                  className="primary danger"
-                  onClick={() => {
-                    void handleConfirmGracefulClose();
-                  }}
-                >
-                  {t(lang, 'play.closeConfirmYes')}
-                </button>
-              </div>
-            </m.div>
+            <FocusTrap active onEscape={() => setConfirmCloseOpen(false)} initialFocusRef={cancelBtnRef}>
+              <m.div
+                className="qr-modal fv-modal-left"
+                initial={{opacity: 0, scale: 0.96, y: 8}}
+                animate={{opacity: 1, scale: 1, y: 0}}
+                exit={{opacity: 0, scale: 0.97, y: 6}}
+                transition={{duration: 0.2, ease: NORDIC_EASE}}
+              >
+                <h3 id={modalTitleId} className="fv-modal-title">
+                  {t(lang, 'play.closeConfirmTitle')}
+                </h3>
+                <p id={modalDescId} className="muted fv-modal-body">
+                  {t(lang, 'play.closeConfirmBody')}
+                </p>
+                <div className="actions fv-modal-actions">
+                  <button
+                    ref={cancelBtnRef}
+                    type="button"
+                    className="secondary"
+                    data-testid="close-confirm-cancel"
+                    onClick={() => setConfirmCloseOpen(false)}
+                  >
+                    {t(lang, 'play.closeConfirmNo')}
+                  </button>
+                  <button
+                    type="button"
+                    className="primary danger"
+                    data-testid="close-confirm-yes"
+                    onClick={() => {
+                      void handleConfirmGracefulClose();
+                    }}
+                  >
+                    {t(lang, 'play.closeConfirmYes')}
+                  </button>
+                </div>
+              </m.div>
+            </FocusTrap>
           </m.div>
         )}
       </AnimatePresence>
@@ -557,6 +563,7 @@ export function PlayDock({
                 <button
                   type="button"
                   className="ghost-link"
+                  data-testid="dock-pause-btn"
                   onClick={() => {
                     void onPause();
                   }}
@@ -569,6 +576,7 @@ export function PlayDock({
                 <button
                   type="button"
                   className="ghost-link"
+                  data-testid="dock-resume-btn"
                   onClick={() => {
                     void onResume();
                   }}
@@ -581,6 +589,7 @@ export function PlayDock({
                 <button
                   type="button"
                   className="ghost-link"
+                  data-testid="dock-cancel-btn"
                   onClick={() => {
                     void onCancel();
                   }}
@@ -629,6 +638,7 @@ export function PlayDock({
               <m.button
                 type="button"
                 className="secondary fv-return-btn"
+                data-testid="return-to-game-btn"
                 disabled={actionBusy}
                 whileTap={reducedMotion ? undefined : {scale: 0.985}}
                 transition={PRESS_SPRING}
@@ -642,6 +652,7 @@ export function PlayDock({
             )}
             <m.button
               type="button"
+              data-testid="play-cta"
               className={`${vm.ctaVariant === 'danger' ? 'play-cta danger' : 'play-cta'} ${showSheen ? 'has-sheen' : ''}`}
               disabled={vm.ctaDisabled || (vm.ctaMode === 'close-game' && actionBusy)}
               whileTap={vm.ctaDisabled || reducedMotion ? undefined : {scale: 0.985}}

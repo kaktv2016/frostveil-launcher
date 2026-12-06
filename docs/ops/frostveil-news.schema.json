@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://frostveil.invalid/schemas/frostveil-news.schema.json",
+  "title": "Frostveil Launcher Community News Feed",
+  "description": "Bounded (<= 32 KiB) structured plain-text community & patch-notes feed. Raw HTML is prohibited; all links must be HTTPS without embedded credentials.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "items", "links"],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "title", "summary", "publishedAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[a-zA-Z0-9._-]+$"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["announcement", "patch-note", "known-issue"]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https://"
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "discord": { "type": "string", "pattern": "^https://" },
+        "rules": { "type": "string", "pattern": "^https://" },
+        "beginnerGuide": { "type": "string", "pattern": "^https://" },
+        "statusPage": { "type": "string", "pattern": "^https://" }
+      }
+    }
+  }
+}

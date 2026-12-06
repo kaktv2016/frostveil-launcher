@@ -30,6 +30,8 @@ import {DiagnosticsView} from './views/DiagnosticsView';
 import {SettingsView} from './views/SettingsView';
 import {PlayDock} from './PlayDock';
 import {SteamQrModal} from './SteamQr';
+import {FocusTrap} from './components/FocusTrap';
+import {SupportPreviewModal, type SupportPreviewData} from './components/SupportPreviewModal';
 import {ActionableErrorCard, ToastStack, type ToastItem} from './Notifications';
 
 declare global {
@@ -82,6 +84,7 @@ function LauncherShell({
   const [activeError, setActiveError] = useState<{tab: TabId; error: LauncherError} | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [offlineConfirmOpen, setOfflineConfirmOpen] = useState(false);
+  const [supportPreview, setSupportPreview] = useState<SupportPreviewData | null>(null);
   const [explicitUpdateAction, setExplicitUpdateAction] = useState(false);
   const [updateErrorDismissed, setUpdateErrorDismissed] = useState(false);
   const [bgIndex, setBgIndex] = useState<number>(() => pickRandomBackgroundIndex());
@@ -247,8 +250,18 @@ function LauncherShell({
   };
 
   const handleExportBundle = async () => {
+    const res = await window.launcher.previewSupportBundle();
+    if (res.ok) {
+      setSupportPreview({json: res.json, bytes: res.bytes, redactionPolicy: res.redactionPolicy});
+    }
+  };
+
+  const handleConfirmSaveSupportBundle = async () => {
     const res = await window.launcher.exportSupportBundle();
-    if (res.ok) pushToast('success', t(lang, 'diag.exported'), 'export-bundle');
+    if (res.ok) {
+      setSupportPreview(null);
+      pushToast('success', t(lang, 'diag.exported'), 'export-bundle');
+    }
   };
 
   const handleRecoveryAction = (action: RecoveryActionId) => {
@@ -295,7 +308,7 @@ function LauncherShell({
   };
 
   const runtimeActive = ACTIVE_RUNTIME_PHASES.has(runtimeState?.phase ?? '');
-  const graphicsActive = ['checking', 'downloading', 'extracting'].includes(graphicsState?.phase ?? '');
+  const graphicsActive = ['checking', 'downloading', 'paused', 'extracting'].includes(graphicsState?.phase ?? '');
   const downloadsActive = Boolean(downloadsState && !['idle', 'complete', 'error', 'cancelled'].includes(downloadsState.phase));
   const updateNavBadge =
     updateState?.state === 'available' ||
@@ -308,35 +321,49 @@ function LauncherShell({
   if (!synthesizedProgress) {
     if (graphicsActive && graphicsState) {
       const measurable = graphicsState.totalBytes > 0 && graphicsState.bytes > 0;
+      const speedBps = Math.max(0, Math.round((graphicsState.speedMBps ?? 0) * 1024 * 1024));
+      const etaSeconds =
+        measurable && speedBps > 0 && graphicsState.totalBytes > graphicsState.bytes
+          ? Math.ceil((graphicsState.totalBytes - graphicsState.bytes) / speedBps)
+          : null;
       synthesizedProgress = {
         operationId: 'graphics-pack',
         kind: 'graphics',
         phase: graphicsState.phase,
         bytesTransferred: graphicsState.bytes,
         totalBytes: graphicsState.totalBytes,
-        speedBps: 0,
-        etaSeconds: null,
+        speedBps,
+        etaSeconds,
         measurable,
-        pausable: false,
-        paused: false,
+        pausable: graphicsState.pausable ?? (graphicsState.phase === 'downloading' || graphicsState.phase === 'paused'),
+        cancellable: graphicsState.cancellable ?? true,
+        paused: graphicsState.phase === 'paused',
         message: graphicsState.message,
       };
     } else if (downloadsActive && downloadsState) {
+      const measurable = downloadsState.totalBytes > 0;
+      const speedBps = downloadsState.bytesPerSecond ?? 0;
+      const etaSeconds =
+        measurable && speedBps > 0 && downloadsState.totalBytes > downloadsState.bytes
+          ? Math.ceil((downloadsState.totalBytes - downloadsState.bytes) / speedBps)
+          : null;
       synthesizedProgress = {
         operationId: 'server-pack',
         kind: 'pack',
         phase: downloadsState.phase,
-        bytesTransferred: 0,
-        totalBytes: 0,
-        speedBps: 0,
-        etaSeconds: null,
-        measurable: false,
-        pausable: false,
-        paused: false,
+        bytesTransferred: downloadsState.bytes,
+        totalBytes: downloadsState.totalBytes,
+        speedBps,
+        etaSeconds,
+        measurable,
+        pausable: downloadsState.pausable ?? (downloadsState.phase === 'downloading' || downloadsState.phase === 'paused'),
+        cancellable: downloadsState.cancellable ?? downloadsState.phase !== 'installing',
+        paused: downloadsState.phase === 'paused',
         message: downloadsState.message,
       };
     } else if (runtimeActive && runtimeState) {
       const measurable = Boolean(runtimeState.progress && runtimeState.progress.total > 0);
+      const isAtomicCommit = runtimeState.phase === 'applying' || runtimeState.phase === 'restoring';
       synthesizedProgress = {
         operationId: 'runtime-prep',
         kind: 'runtime',
@@ -347,6 +374,7 @@ function LauncherShell({
         etaSeconds: null,
         measurable,
         pausable: false,
+        cancellable: !isAtomicCommit,
         paused: false,
         message: runtimeState.message,
       };
@@ -404,30 +432,61 @@ function LauncherShell({
       {/* Steam QR Modal Overlay using crisp SVG <SteamQrSvg> */}
       {runtimeState?.authQr && <SteamQrModal authQr={runtimeState.authQr} lang={lang} onCancel={cancelActive} />}
 
+      {/* Redacted Support Bundle Preview Modal */}
+      {supportPreview && (
+        <SupportPreviewModal
+          lang={lang}
+          preview={supportPreview}
+          onSave={() => void handleConfirmSaveSupportBundle()}
+          onCopyJson={() => {
+            void navigator.clipboard?.writeText(supportPreview.json).catch(() => {});
+            pushToast('success', t(lang, 'diag.copied'), 'copy-support-json');
+          }}
+          onClose={() => setSupportPreview(null)}
+        />
+      )}
+
       {/* Realm Offline/Maintenance Play Confirmation Modal */}
       {offlineConfirmOpen && (
-        <div className="confirm-overlay" role="dialog" aria-modal="true" aria-label={t(lang, 'play.offlineConfirmTitle')}>
-          <div className="confirm-modal">
-            <h3>{t(lang, 'play.offlineConfirmTitle')}</h3>
-            <p className="muted fv-modal-body">
-              {t(lang, 'play.offlineConfirmBody', {state: serverStatus?.state?.toUpperCase() ?? 'OFFLINE'})}
-            </p>
-            <div className="actions fv-modal-actions">
-              <button type="button" className="secondary" onClick={() => setOfflineConfirmOpen(false)}>
-                {t(lang, 'play.closeConfirmNo')}
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  setOfflineConfirmOpen(false);
-                  void act(() => window.launcher.play(), 'Dashboard');
-                }}
-              >
-                {t(lang, 'play.offlineConfirmProceed')}
-              </button>
+        <div
+          className="confirm-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t(lang, 'play.offlineConfirmTitle')}
+          data-testid="offline-confirm-modal"
+          onClick={event => {
+            if (event.target === event.currentTarget) setOfflineConfirmOpen(false);
+          }}
+        >
+          <FocusTrap active onEscape={() => setOfflineConfirmOpen(false)}>
+            <div className="confirm-modal">
+              <h3>{t(lang, 'play.offlineConfirmTitle')}</h3>
+              <p className="muted fv-modal-body">
+                {t(lang, 'play.offlineConfirmBody', {state: serverStatus?.state?.toUpperCase() ?? 'OFFLINE'})}
+              </p>
+              <div className="actions fv-modal-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  data-testid="offline-confirm-cancel"
+                  onClick={() => setOfflineConfirmOpen(false)}
+                >
+                  {t(lang, 'play.closeConfirmNo')}
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  data-testid="offline-confirm-proceed"
+                  onClick={() => {
+                    setOfflineConfirmOpen(false);
+                    void act(() => window.launcher.play(), 'Dashboard');
+                  }}
+                >
+                  {t(lang, 'play.offlineConfirmProceed')}
+                </button>
+              </div>
             </div>
-          </div>
+          </FocusTrap>
         </div>
       )}
 

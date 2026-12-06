@@ -58,6 +58,144 @@ export class DownloadStallError extends Error {
   }
 }
 
+/**
+ * Shared pause/resume coordination primitive reused across ResumableDownloadManager,
+ * GraphicsPackService, ProductionDownloads, CasClient, and CasPreDownloadService.
+ */
+export class PauseResumeGate {
+  private paused = false;
+  private waiters = new Set<() => void>();
+  private listeners = new Set<(paused: boolean) => void>();
+
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    for (const listener of this.listeners) {
+      try {
+        listener(true);
+      } catch {
+        /* ignore listener errors */
+      }
+    }
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    const pending = [...this.waiters];
+    this.waiters.clear();
+    for (const wake of pending) wake();
+    for (const listener of this.listeners) {
+      try {
+        listener(false);
+      } catch {
+        /* ignore listener errors */
+      }
+    }
+  }
+
+  onChange(listener: (paused: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async waitIfPaused(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new DownloadCancelledError();
+    }
+    if (!this.paused) return;
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        this.waiters.delete(onResume);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onResume = () => {
+        cleanup();
+        resolve();
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(new DownloadCancelledError());
+      };
+      this.waiters.add(onResume);
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener('abort', onAbort, {once: true});
+      }
+    });
+  }
+}
+
+/**
+ * Shared token-bucket byte-rate limiter using the exact same `[256 KiB/s, 500 MiB/s]`
+ * clamp and dynamic `setLimit()` semantics as `TokenBucketThrottle`, usable by both
+ * stream-based and async chunk-reader transports (`PackageDownloader`, `GraphicsPackService`).
+ */
+export class ByteRateLimiter {
+  private limitBps: number;
+  private tokens: number;
+  private lastRefillNs: bigint;
+
+  constructor(limitBytesPerSec = 0) {
+    this.limitBps = normalizeThrottleBps(limitBytesPerSec);
+    this.tokens = this.capacity();
+    this.lastRefillNs = process.hrtime.bigint();
+  }
+
+  getLimit(): number {
+    return this.limitBps;
+  }
+
+  setLimit(limitBytesPerSec: number): void {
+    this.refill();
+    this.limitBps = normalizeThrottleBps(limitBytesPerSec);
+    this.tokens = this.limitBps === 0 ? 0 : Math.min(this.tokens, this.capacity());
+  }
+
+  private capacity(): number {
+    if (this.limitBps === 0) return 0;
+    return Math.max(8 * 1024, Math.min(64 * 1024, Math.floor(this.limitBps / 16)));
+  }
+
+  private refill(): void {
+    const now = process.hrtime.bigint();
+    const elapsedNs = now - this.lastRefillNs;
+    this.lastRefillNs = now;
+    if (this.limitBps === 0 || elapsedNs <= 0n) return;
+    const added = (Number(elapsedNs) / 1_000_000_000) * this.limitBps;
+    this.tokens = Math.min(this.capacity(), this.tokens + added);
+  }
+
+  async consume(byteCount: number, signal?: AbortSignal): Promise<void> {
+    if (this.limitBps === 0 || byteCount <= 0) return;
+    let remaining = byteCount;
+    while (remaining > 0) {
+      if (signal?.aborted) throw new DownloadCancelledError();
+      if (this.limitBps === 0) return;
+      this.refill();
+      const cap = Math.max(1, this.capacity());
+      const take = Math.min(remaining, cap);
+      if (this.tokens >= take) {
+        this.tokens -= take;
+        remaining -= take;
+        continue;
+      }
+      const deficit = take - this.tokens;
+      const waitMs = Math.max(4, Math.ceil((deficit / this.limitBps) * 1000));
+      await delay(Math.min(waitMs, 250), undefined, {signal});
+    }
+  }
+}
+
 export interface DownloadSidecarMeta {
   schemaVersion: 1;
   url: string;

@@ -73,13 +73,16 @@ export async function createUpdater(fixture:boolean):Promise<LauncherUpdateServi
   }
  }catch{/* Missing metadata/certificate/NSIS marker is an explicit safe capability limit. */}
  const userData=app.getPath('userData');
+ const isDisposableTest=source.mode==='disposable-test';
+ const allowDevBuildAhead=!isDisposableTest&&(!app.isPackaged||trustedPublisherNames.length===0);
  return new LauncherUpdateService(
   new NsisEngine(trustedPublisherNames,{
    source,
    transport,
    storageDir:userData,
    installedVersion:app.getVersion(),
-   installDirectory
+   installDirectory,
+   allowDevBuildAhead
   }),
   {version:app.getVersion(),checkEnabled:app.isPackaged&&configured,downloadTrusted:trust,installed,gameRunning}
  );

@@ -51,15 +51,27 @@ export function InstallationView({
       <div className="fv-subview-inner">
         <header className="fv-subview-header">
           <div>
-            <span className="eyebrow">INSTALLATION · PIPELINE · STORAGE</span>
+            <span className="eyebrow">{t(lang, 'install.eyebrow')}</span>
             <h1>{t(lang, 'nav.installation')}</h1>
           </div>
           <div className="fv-header-inline-actions">
-            <button type="button" className="secondary" disabled={busy} onClick={onChooseDirectory}>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="install-select-folder-btn"
+              disabled={busy}
+              onClick={onChooseDirectory}
+            >
               <FolderOpen size={14} strokeWidth={1.7} aria-hidden="true" />
               {t(lang, 'card.selectFolder')}
             </button>
-            <button type="button" className="secondary" disabled={busy} onClick={onRescan}>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="install-rescan-btn"
+              disabled={busy}
+              onClick={onRescan}
+            >
               <RefreshCw size={14} strokeWidth={1.7} aria-hidden="true" />
               {t(lang, 'card.rescan')}
             </button>
@@ -75,7 +87,9 @@ export function InstallationView({
         <div className="fv-path-strip">
           <HardDrive size={14} strokeWidth={1.7} className="fv-ice-icon" aria-hidden="true" />
           <span className="fv-path-label">Skyrim Special Edition</span>
-          <span className="path fv-path-value">{data?.settings.directory || 'No installation selected'}</span>
+          <span className="path fv-path-value">
+            {data?.settings.directory || t(lang, 'install.noDirectorySelected')}
+          </span>
         </div>
 
         {/* 5-Stage Immersive Installation Stepper */}
@@ -97,6 +111,7 @@ export function InstallationView({
         <div className="fv-install-split">
           <div className="fv-install-col-main">
             <StoragePanel
+              lang={lang}
               state={data?.storage}
               busy={busy}
               onInspect={onInspectStorage}
@@ -114,35 +129,35 @@ export function InstallationView({
           </div>
 
           <div className="fv-install-col-side">
-            <section className="fv-surface-block">
+            <section className="fv-surface-block" data-testid="baseline-backup-panel">
               <div className="fv-block-head">
                 <Archive size={15} strokeWidth={1.7} className="fv-ice-icon" aria-hidden="true" />
-                <h3>Baseline backup</h3>
+                <h3>{t(lang, 'install.backupTitle')}</h3>
               </div>
-              <p className="muted">
-                {lang === 'th'
-                  ? 'สำรองเฉพาะไฟล์ client/config ที่กำหนด ไม่รวมตัวเกมหรือเซฟของคุณ'
-                  : 'Backs up only declared client/config integration files; excludes saves and full game.'}
-              </p>
+              <p className="muted">{t(lang, 'install.backupDesc')}</p>
               <div className="actions">
                 <button
                   type="button"
                   className="secondary"
+                  data-testid="create-baseline-backup-btn"
                   disabled={busy || !data?.settings.directory}
                   onClick={onBackup}
                 >
-                  Create Baseline Backup
+                  {t(lang, 'install.backupBtn')}
                 </button>
               </div>
               {data?.backup && (
-                <div className="fv-backup-receipt">
+                <div className="fv-backup-receipt" data-testid="baseline-backup-receipt">
                   <p className="ok fv-tabular">
-                    VERIFIED · {data.backup.files} files · {data.backup.bytes.toLocaleString()} bytes
+                    {t(lang, 'install.backupVerified', {
+                      files: data.backup.files,
+                      bytes: data.backup.bytes.toLocaleString(),
+                    })}
                   </p>
                   <p className="path">{data.backup.directory}</p>
                   {data.backup.skipped.map(p => (
                     <p key={p} className="muted">
-                      Not backed up: {p}
+                      {t(lang, 'install.backupSkipped', {path: p})}
                     </p>
                   ))}
                 </div>

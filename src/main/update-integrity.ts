@@ -173,7 +173,7 @@ export function parseLauncherRelease(raw:unknown,now:()=>number=Date.now):Launch
  return{id:r.id as number,tag_name:r.tag_name,draft:r.draft,prerelease:r.prerelease,published_at:r.published_at,body:r.body,assets};
 }
 
-export function authenticateLauncherUpdate(envelope:unknown,source:LauncherUpdateSource,rawRelease:unknown,installedVersion:string,now:()=>number=Date.now){
+export function authenticateLauncherUpdate(envelope:unknown,source:LauncherUpdateSource,rawRelease:unknown,installedVersion:string,now:()=>number=Date.now,options:{allowDevBuildAhead?:boolean}={}){
  version(installedVersion);
  if(source.owner!=='kaktv2016'||source.repo!=='frostveil-launcher'||source.channel!=='stable')throw updateError('Untrusted launcher update source configuration','ERR_UPDATER_INVALID_SOURCE');
  let e:Record<string,any>;
@@ -205,14 +205,16 @@ export function authenticateLauncherUpdate(envelope:unknown,source:LauncherUpdat
  if(!manifestAsset)throw updateError('Signed launcher update manifest asset missing from release','ERR_UPDATER_UNSIGNED_METADATA');
  const installerAsset=release.assets.find(a=>a.id===manifest.installer.assetId);
  if(!installerAsset||installerAsset.name!==manifest.installer.assetName||installerAsset.size!==manifest.installer.size||installerAsset.digest!==null&&installerAsset.digest!=='sha256:'+manifest.installer.sha256)throw updateError('GitHub release installer asset does not match signed launcher manifest','ERR_UPDATER_WRONG_RELEASE');
- if(semver.lt(manifest.version,installedVersion))throw updateError('Launcher update downgrade rejected','ERR_UPDATER_DOWNGRADE');
+ const aheadOfPublishedRelease=semver.lt(manifest.version,installedVersion);
+ if(aheadOfPublishedRelease&&!options.allowDevBuildAhead)throw updateError('Launcher update downgrade rejected','ERR_UPDATER_DOWNGRADE');
  if(semver.lt(installedVersion,manifest.minimumLauncherVersion))throw updateError('Installed launcher is older than minimumLauncherVersion; manual bootstrap update required','ERR_UPDATER_MINIMUM_VERSION');
  const manifestHash=createHash('sha256').update(payloadBytes).digest('hex');
  return{
   manifest,
   release,
   envelope:structuredClone(e) as SignedManifestEnvelope,
-  manifestHash
+  manifestHash,
+  aheadOfPublishedRelease
  };
 }
 

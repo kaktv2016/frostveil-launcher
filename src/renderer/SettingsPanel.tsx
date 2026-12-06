@@ -189,7 +189,7 @@ export function SettingsPanel({
               value={String(effective.downloadLimitKBps)}
               onChange={e => onPatch({downloadLimitKBps: Number(e.target.value)})}
             >
-              <option value="0">0 (Unlimited)</option>
+              <option value="0">{t(lang, 'settings.bandwidthUnlimited')}</option>
               <option value="512">512 KB/s</option>
               <option value="1024">1 MB/s (1024 KB/s)</option>
               <option value="2048">2 MB/s (2048 KB/s)</option>
@@ -235,7 +235,12 @@ export function SettingsPanel({
             <span>{t(lang, 'settings.discordRpc')}</span>
           </label>
           {discordPresence && (
-            <p className="muted fv-discord-note">Discord IPC: {discordPresence.statusText}</p>
+            <p className="muted fv-discord-note" data-testid="discord-rpc-status">
+              Discord IPC:{' '}
+              {discordPresence.statusKey
+                ? t(lang, `discord.status.${discordPresence.statusKey}`)
+                : discordPresence.statusText}
+            </p>
           )}
         </section>
       </div>

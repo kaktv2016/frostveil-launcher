@@ -39,6 +39,7 @@ const api: LauncherApi = {
   cancelPreDownload: () => call('cancel-predownload'),
   applyPreDownload: () => call('apply-predownload'),
   copyDiagnosticSummary: () => call<{ok: boolean; summary: string}>('copy-diagnostic-summary'),
+  previewSupportBundle: () => call<{ok: boolean; json: string; bytes: number; redactionPolicy: string}>('preview-support-bundle'),
   exportSupportBundle: () => call<{ok: boolean; cancelled?: boolean; path?: string; bytes?: number}>('export-support-bundle'),
   openGameFolder: () => call<{ok: boolean}>('open-game-folder'),
   openLogsFolder: () => call<{ok: boolean}>('open-logs-folder'),

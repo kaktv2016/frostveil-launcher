@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-07T00:00:00.000Z",
+  "items": [
+    {
+      "id": "patch-0.2.0-nordic",
+      "kind": "patch-note",
+      "title": "Frostveil Launcher v0.2.0 — Glacial Iron UI, Unified Downloads & CAS Staging",
+      "summary": "Introduces the Dark Nordic AAA interface, live Pause/Resume with bandwidth limiting across pack transfers, Per-File CAS integration with verified file reuse, Support Bundle redaction preview, and automatic GPU animation pause during Skyrim gameplay.",
+      "publishedAt": "2026-12-07T00:00:00.000Z",
+      "url": "https://github.com/kaktv2016/frostveil-launcher/releases"
+    },
+    {
+      "id": "announcement-signed-integrity",
+      "kind": "announcement",
+      "title": "Ed25519 Signed Distribution & Anti-Rollback Protection",
+      "summary": "All Frostveil launcher updates, runtime policies, and CAS manifests are cryptographically signed with Ed25519 and protected by monotonic anti-rollback ledgers.",
+      "publishedAt": "2026-12-06T12:00:00.000Z"
+    }
+  ],
+  "links": {
+    "rules": "https://github.com/kaktv2016/frostveil-launcher/releases",
+    "beginnerGuide": "https://github.com/kaktv2016/frostveil-launcher"
+  }
+}

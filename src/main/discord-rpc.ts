@@ -66,10 +66,18 @@ export class DiscordRpcClient {
   }
 
   snapshot(): DiscordPresenceState {
+    const statusKey = !this.enabled
+      ? 'disabled'
+      : !this.clientId
+        ? 'awaiting-app-id'
+        : this.connected
+          ? 'connected'
+          : 'not-detected';
     return {
       enabled: this.enabled,
       configured: Boolean(this.clientId),
       connected: this.connected,
+      statusKey,
       statusText: !this.enabled
         ? 'Disabled (opt-in)'
         : !this.clientId

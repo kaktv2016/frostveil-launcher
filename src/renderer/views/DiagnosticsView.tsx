@@ -45,14 +45,14 @@ export function DiagnosticsView({
         {contextualError}
 
         {/* 4-Metric Glance Health Strip */}
-        <section className="fv-health-strip" aria-label="System health overview">
+        <section className="fv-health-strip" aria-label={t(lang, 'diag.healthOverviewAria')}>
           <div className="fv-health-cell">
             <span className="fv-health-kicker">
               <HardDrive size={12} strokeWidth={1.75} aria-hidden="true" />
               {t(lang, 'diag.healthInstall')}
             </span>
             <strong className={scan?.ready ? 'ok' : 'failure'}>
-              {scan?.ready ? 'READY' : 'UNVERIFIED'}
+              {scan?.ready ? t(lang, 'diag.statusReady') : t(lang, 'diag.statusUnverified')}
             </strong>
             <span className="muted fv-tabular">SE {scan?.runtime || '—'} · SKSE {scan?.skseRuntime || '—'}</span>
           </div>
@@ -99,7 +99,7 @@ export function DiagnosticsView({
             </strong>
             <span className="muted fv-tabular">
               {metadataHealth?.runtimeHoursRemaining !== undefined
-                ? `${metadataHealth.runtimeHoursRemaining}h remaining`
+                ? t(lang, 'diag.hoursRemaining', {hours: metadataHealth.runtimeHoursRemaining})
                 : '—'}
             </span>
           </div>
@@ -112,19 +112,19 @@ export function DiagnosticsView({
             <p className="muted">{t(lang, 'diag.supportDesc')}</p>
           </div>
           <div className="actions">
-            <button type="button" className="primary" onClick={onCopySummary}>
+            <button type="button" className="primary" data-testid="copy-summary-btn" onClick={onCopySummary}>
               <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
               {t(lang, 'diag.copySummary')}
             </button>
-            <button type="button" className="secondary" onClick={onExportBundle}>
+            <button type="button" className="secondary" data-testid="export-bundle-btn" onClick={onExportBundle}>
               <FileDown size={14} strokeWidth={1.75} aria-hidden="true" />
               {t(lang, 'diag.exportBundle')}
             </button>
-            <button type="button" className="secondary" onClick={onOpenGameFolder}>
+            <button type="button" className="secondary" data-testid="open-game-folder-btn" onClick={onOpenGameFolder}>
               <FolderOpen size={14} strokeWidth={1.75} aria-hidden="true" />
               {t(lang, 'diag.openGameFolder')}
             </button>
-            <button type="button" className="secondary" onClick={onOpenLogsFolder}>
+            <button type="button" className="secondary" data-testid="open-logs-folder-btn" onClick={onOpenLogsFolder}>
               <Terminal size={14} strokeWidth={1.75} aria-hidden="true" />
               {t(lang, 'diag.openLogsFolder')}
             </button>
@@ -141,25 +141,25 @@ export function DiagnosticsView({
           >
             <div className="fv-kv-list">
               <div>
-                <span className="muted">Last scan</span>
-                <span className="fv-tabular">{scan?.scannedAt ?? 'Not scanned'}</span>
+                <span className="muted">{t(lang, 'diag.kvLastScan')}</span>
+                <span className="fv-tabular">{scan?.scannedAt ?? t(lang, 'diag.kvNotScanned')}</span>
               </div>
               <div>
-                <span className="muted">Directory</span>
+                <span className="muted">{t(lang, 'diag.kvDirectory')}</span>
                 <span className="path">{scan?.directory || '—'}</span>
               </div>
               <div>
-                <span className="muted">SKSE Loader / DLL</span>
+                <span className="muted">{t(lang, 'diag.kvSkse')}</span>
                 <span className="fv-tabular">
                   {scan?.skseLoader || 'UNVERIFIED'} · {scan?.skseRuntime || 'UNVERIFIED'}
                 </span>
               </div>
               <div>
-                <span className="muted">Signed Policy Expiry</span>
+                <span className="muted">{t(lang, 'diag.kvPolicyExpiry')}</span>
                 <span className="fv-tabular">
                   {metadataHealth?.runtimeExpiresAt
-                    ? `${metadataHealth.runtimeExpiresAt} (${metadataHealth.runtimeHoursRemaining ?? 0}h)`
-                    : 'Unknown'}
+                    ? `${metadataHealth.runtimeExpiresAt} (${t(lang, 'diag.hoursRemaining', {hours: metadataHealth.runtimeHoursRemaining ?? 0})})`
+                    : t(lang, 'diag.kvUnknown')}
                 </span>
               </div>
             </div>

@@ -423,9 +423,24 @@ export interface CasTransactionJournal {
   version: string;
   channel: string;
   sequence: number;
+  targetRoot?: string;
+  stagingRoot?: string;
   state: 'staging' | 'committing' | 'committed' | 'rolled-back';
+  committedActions?: Array<{
+    kind: 'add' | 'replace' | 'remove';
+    relPath: string;
+    destAbs: string;
+    backupAbs?: string;
+  }>;
   manifestPayload: CasManifestPayload;
   createdAt: string;
+}
+
+export interface CasRecoveryReport {
+  recoveredCount: number;
+  restoredFiles: string[];
+  removedFiles: string[];
+  cleanedTransactions: string[];
 }
 
 export interface CasApplyResult {
@@ -500,6 +515,114 @@ export class CasClient {
     this.ledger = new CasManifestLedger(this.cacheDir);
     this.downloadManager =
       options.downloadManager ?? new ResumableDownloadManager(options.downloadOptions);
+  }
+
+  /**
+   * Recovers any interrupted CAS transactions left on disk (e.g., process exit or crash
+   * during `staging` or `committing`). Restores backed-up preimages in reverse order,
+   * removes half-committed added files, and cleans orphaned staging directories without
+   * ever deleting user backups or active release records.
+   */
+  async recoverInterruptedTransactions(): Promise<CasRecoveryReport> {
+    const report: CasRecoveryReport = {
+      recoveredCount: 0,
+      restoredFiles: [],
+      removedFiles: [],
+      cleanedTransactions: [],
+    };
+    let entries: string[];
+    try {
+      await noLinks(this.transactionsDir);
+      entries = (await fs.readdir(this.transactionsDir)).filter(n => n.endsWith('.json')).sort();
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return report;
+      throw err;
+    }
+
+    for (const name of entries) {
+      const txPath = path.join(this.transactionsDir, name);
+      let journal: CasTransactionJournal;
+      try {
+        await noLinks(txPath);
+        journal = JSON.parse(await fs.readFile(txPath, 'utf8')) as CasTransactionJournal;
+      } catch {
+        continue;
+      }
+      if (!journal || journal.schemaVersion !== 1 || !journal.txId) continue;
+
+      if (journal.state === 'committing' && journal.targetRoot && Array.isArray(journal.committedActions)) {
+        await this.assertGameIdle();
+        const targetRoot = path.resolve(journal.targetRoot);
+        for (let i = journal.committedActions.length - 1; i >= 0; i--) {
+          const act = journal.committedActions[i]!;
+          const destAbs = path.resolve(act.destAbs);
+          if (!contained(targetRoot, destAbs)) continue;
+          if (act.kind === 'add') {
+            await fs.unlink(destAbs).catch(() => {});
+            report.removedFiles.push(act.relPath);
+          } else if (act.backupAbs) {
+            try {
+              await noLinks(act.backupAbs);
+              await copyFileAtomicDurable(act.backupAbs, destAbs);
+              report.restoredFiles.push(act.relPath);
+            } catch {
+              /* retain backup on disk if restore fails */
+            }
+          }
+        }
+        report.recoveredCount++;
+      } else if (journal.state === 'staging') {
+        report.recoveredCount++;
+      }
+
+      const stageDir =
+        journal.stagingRoot && contained(this.stagingDir, journal.stagingRoot)
+          ? journal.stagingRoot
+          : path.join(this.stagingDir, journal.txId);
+      await fs.rm(stageDir, {recursive: true, force: true}).catch(() => {});
+      await fs.unlink(txPath).catch(() => {});
+      report.cleanedTransactions.push(journal.txId);
+    }
+
+    return report;
+  }
+
+  private async preflightDiskSpace(
+    targetRoot: string,
+    requiredCacheBytes: number,
+    requiredTargetBytes: number
+  ): Promise<void> {
+    const headroom = 32 * 1024 * 1024;
+    const checkPath = async (dir: string, needed: number, label: string) => {
+      if (needed <= 0) return;
+      let probe = path.resolve(dir);
+      for (;;) {
+        try {
+          await fs.stat(probe);
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          const parent = path.dirname(probe);
+          if (parent === probe) break;
+          probe = parent;
+        }
+      }
+      const st = await fs.statfs(probe);
+      const freeBytes = Number(BigInt(st.bavail) * BigInt(st.bsize));
+      if (Number.isFinite(freeBytes) && freeBytes < needed + headroom) {
+        throw new Error(
+          `Insufficient disk space for CAS ${label}: need ${needed + headroom} bytes, have ${freeBytes} bytes`
+        );
+      }
+    };
+    const cacheVol = path.parse(path.resolve(this.cacheDir)).root.toLowerCase();
+    const targetVol = path.parse(path.resolve(targetRoot)).root.toLowerCase();
+    if (cacheVol === targetVol) {
+      await checkPath(this.cacheDir, requiredCacheBytes + requiredTargetBytes, 'cache & target');
+    } else {
+      await checkPath(this.cacheDir, requiredCacheBytes, 'cache');
+      await checkPath(targetRoot, requiredTargetBytes, 'target');
+    }
   }
 
   async readActiveRelease(): Promise<CasActiveReleaseRecord | null> {
@@ -810,6 +933,8 @@ export class CasClient {
     const blobsReusedFromCache = plan.cachedBlobs.size;
 
     const totalDownloadBytes = plan.blobsToDownload.reduce((acc, b) => acc + b.transportSize, 0);
+    const totalStageBytes = plan.filesToStage.reduce((acc, f) => acc + f.size, 0);
+    await this.preflightDiskSpace(targetRoot, totalDownloadBytes + totalStageBytes, totalStageBytes);
     const perBlobTransferred = new Map<string, number>();
 
     if (plan.blobsToDownload.length > 0) {
@@ -995,9 +1120,26 @@ export class CasClient {
         removalBackups.set(rem.path, backupAbs);
       }
 
-      // 3. Mark transaction committing and apply atomically
+      // 3. Mark transaction committing and apply atomically (non-pausable, non-cancellable)
       journal.state = 'committing';
+      journal.targetRoot = targetRoot;
+      journal.stagingRoot = txStagingRoot;
+      journal.committedActions = [];
       await durableWriteJson(txJournalPath, journal);
+      this.options.onProgress?.({
+        operationId,
+        kind: 'cas',
+        phase: 'applying',
+        bytesTransferred: totalDownloadBytes,
+        totalBytes: totalDownloadBytes,
+        speedBps: 0,
+        etaSeconds: null,
+        measurable: totalDownloadBytes > 0,
+        pausable: false,
+        cancellable: false,
+        paused: false,
+        message: `Applying ${stagedFiles.length} verified CAS file(s) transactionally…`,
+      });
 
       for (let i = 0; i < stagedFiles.length; i++) {
         const { file, stagedPath } = stagedFiles[i]!;
@@ -1008,11 +1150,12 @@ export class CasClient {
         const destAbs = path.join(targetRoot, ...file.path.split('/'));
         const backupAbs = replaceBackups.get(file.path);
         await copyFileAtomicDurable(stagedPath, destAbs);
-        if (backupAbs) {
-          committedActions.push({ kind: 'replace', relPath: file.path, destAbs, backupAbs });
-        } else {
-          committedActions.push({ kind: 'add', relPath: file.path, destAbs });
-        }
+        const committedEntry = backupAbs
+          ? { kind: 'replace' as const, relPath: file.path, destAbs, backupAbs }
+          : { kind: 'add' as const, relPath: file.path, destAbs };
+        committedActions.push(committedEntry);
+        journal.committedActions.push(committedEntry);
+        await durableWriteJson(txJournalPath, journal);
       }
 
       for (const rem of plan.removals) {

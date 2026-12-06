@@ -10,6 +10,7 @@ import { lt as semverLt, valid as semverValid } from 'semver';
 import { sourceVerifiesLegacyTarget } from '../navigation-repair-targets';
 import { checkExistingAncestors, contained, noLinks, relativePath, safeDirectory } from '../files';
 import { productionSource, type PublisherKey } from '../distribution/policy';
+import { ByteRateLimiter, DownloadPausedError, PauseResumeGate } from '../download-manager';
 
 export interface GraphicsManifest {
   schemaVersion?: number;
@@ -51,6 +52,10 @@ export interface GraphicsPackServiceOptions {
   allowTestKeys?: boolean;
   manifestUrl?: string;
   maxBytesPerSecond?: number;
+  pauseGate?: PauseResumeGate;
+  rateLimiter?: ByteRateLimiter;
+  stallTimeoutMs?: number;
+  maxDownloadRetries?: number;
   throttle?: (bytes: number, signal?: AbortSignal) => Promise<void> | void;
   maxExpandedBytes?: number;
   maxExpansionRatio?: number;
@@ -60,7 +65,7 @@ export interface GraphicsPackServiceOptions {
 }
 
 export interface GraphicsPackState {
-  phase: 'idle' | 'checking' | 'downloading' | 'extracting' | 'complete' | 'error' | 'cancelled';
+  phase: 'idle' | 'checking' | 'downloading' | 'paused' | 'extracting' | 'complete' | 'error' | 'cancelled';
   installed: boolean;
   version?: string;
   availableVersion?: string;
@@ -68,6 +73,8 @@ export interface GraphicsPackState {
   bytes: number;
   totalBytes: number;
   speedMBps: number;
+  pausable?: boolean;
+  cancellable?: boolean;
   error?: string;
 }
 
@@ -836,6 +843,9 @@ export class GraphicsPackService {
   private sourceRepairTargets = new Set<string>();
   private options: GraphicsPackServiceOptions;
   private maxBytesPerSecond?: number;
+  private readonly pauseGate: PauseResumeGate;
+  private readonly rateLimiter: ByteRateLimiter;
+  private committing = false;
 
   /** These assets have a second, hash-pinned source verifier before Play. */
   setSourceRepairTargets(targets: string[]) {
@@ -849,18 +859,61 @@ export class GraphicsPackService {
   setMaxBytesPerSecond(bytesPerSecond?: number) {
     if (bytesPerSecond !== undefined && (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0)) {
       this.maxBytesPerSecond = undefined;
+      this.rateLimiter.setLimit(0);
     } else {
       this.maxBytesPerSecond = bytesPerSecond;
+      this.rateLimiter.setLimit(bytesPerSecond ?? 0);
     }
   }
 
+  pause(): boolean {
+    if (this.committing) return false;
+    this.pauseGate.pause();
+    if (this.state.phase === 'downloading') {
+      this.update({
+        phase: 'paused',
+        speedMBps: 0,
+        pausable: true,
+        cancellable: true,
+        message: 'Graphics download paused; verified partial state preserved',
+      });
+    }
+    return true;
+  }
+
+  resume(): void {
+    this.pauseGate.resume();
+    if (this.state.phase === 'paused') {
+      this.update({
+        phase: 'downloading',
+        pausable: true,
+        cancellable: true,
+        message: 'Resuming graphics download…',
+      });
+    }
+  }
+
+  isPaused(): boolean {
+    return this.pauseGate.isPaused();
+  }
+
+  isCommitting(): boolean {
+    return this.committing;
+  }
+
   reportSourceRepair(message: string, complete = false) {
-    this.update({ phase: complete ? 'complete' : 'checking', message });
+    this.update({ phase: complete ? 'complete' : 'checking', pausable: false, cancellable: !complete, message });
   }
 
   constructor(private storageDir: string, options: GraphicsPackServiceOptions = {}) {
     this.options = options;
-    this.maxBytesPerSecond = options.maxBytesPerSecond;
+    this.pauseGate = options.pauseGate ?? new PauseResumeGate();
+    const initialCap =
+      options.maxBytesPerSecond && Number.isFinite(options.maxBytesPerSecond) && options.maxBytesPerSecond > 0
+        ? options.maxBytesPerSecond
+        : 0;
+    this.maxBytesPerSecond = initialCap > 0 ? initialCap : undefined;
+    this.rateLimiter = options.rateLimiter ?? new ByteRateLimiter(initialCap);
   }
 
   snapshot(): GraphicsPackState {
@@ -1151,8 +1204,51 @@ export class GraphicsPackService {
       }
     }
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const maxRetries = Math.max(1, Math.min(4, this.options.maxDownloadRetries ?? 3));
+    const stallTimeoutMs = this.options.stallTimeoutMs ?? 30_000;
+    let retriesUsed = 0;
+    let reset416Used = false;
+
+    for (;;) {
       signal?.throwIfAborted();
+      if (this.pauseGate.isPaused()) {
+        this.update({
+          phase: 'paused',
+          bytes: startByte,
+          totalBytes: expectedSize || startByte,
+          speedMBps: 0,
+          pausable: true,
+          cancellable: true,
+          message: 'Graphics download paused; verified partial state preserved',
+        });
+        await this.pauseGate.waitIfPaused(signal);
+        signal?.throwIfAborted();
+      }
+
+      // Re-inspect partial file on disk before each resumed/retried attempt so byte offset is exact
+      if (fsSync.existsSync(partFile)) {
+        try {
+          const st = await fs.lstat(partFile);
+          if (!st.isSymbolicLink() && st.isFile() && st.size > 0 && (expectedSize === 0 || st.size <= expectedSize)) {
+            meta = await this.readPartialMeta(metaFile);
+            if (meta && meta.expectedSha256 === expectedSha256 && meta.expectedSize === expectedSize && meta.prefixSize > 0 && st.size >= meta.prefixSize) {
+              const actualPrefixHash = await hashFilePrefix(partFile, meta.prefixSize).catch(() => '');
+              if (actualPrefixHash === meta.prefixSha256) {
+                startByte = st.size;
+              } else {
+                await discardPartial();
+                startByte = 0;
+                meta = undefined;
+              }
+            }
+          }
+        } catch {
+          await discardPartial();
+          startByte = 0;
+          meta = undefined;
+        }
+      }
+
       const headers: Record<string, string> = {};
       if (startByte > 0) {
         headers['Range'] = `bytes=${startByte}-`;
@@ -1163,178 +1259,241 @@ export class GraphicsPackService {
         }
       }
 
-      const res = await this.fetchWithRedirects(url, { headers, signal });
-
-      if (res.status === 416) {
-        await res.body?.cancel().catch(() => {});
-        await discardPartial();
-        startByte = 0;
-        meta = undefined;
-        if (attempt === 0) {
-          continue;
-        }
-        throw new Error(`Failed to download ${label}: HTTP 416 Range Not Satisfiable`);
+      const attemptController = new AbortController();
+      let pausedThisAttempt = false;
+      let stalledThisAttempt = false;
+      const onOuterAbort = () => attemptController.abort(signal?.reason ?? new Error('Download cancelled'));
+      if (signal) {
+        if (signal.aborted) attemptController.abort(signal.reason);
+        else signal.addEventListener('abort', onOuterAbort, { once: true });
       }
+      const unsubPause = this.pauseGate.onChange(paused => {
+        if (paused) {
+          pausedThisAttempt = true;
+          attemptController.abort(new DownloadPausedError());
+        }
+      });
 
-      if (startByte > 0 && res.status === 206) {
-        const contentRange = res.headers.get('content-range');
-        const rangeMatch = contentRange?.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-        const rangeStart = rangeMatch ? Number(rangeMatch[1]) : -1;
-        const rangeTotal = rangeMatch && rangeMatch[3] !== '*' ? Number(rangeMatch[3]) : null;
-        const responseEtag = res.headers.get('etag');
-        const etagMismatch = Boolean(meta?.etag && responseEtag && responseEtag !== meta.etag);
-        const rangeInvalid =
-          !rangeMatch ||
-          rangeStart !== startByte ||
-          (rangeTotal !== null && expectedSize > 0 && rangeTotal !== expectedSize);
+      let stallTimer: ReturnType<typeof setTimeout> | undefined;
+      const resetStallTimer = () => {
+        if (stallTimer) clearTimeout(stallTimer);
+        if (stallTimeoutMs > 0) {
+          stallTimer = setTimeout(() => {
+            stalledThisAttempt = true;
+            attemptController.abort(new Error(`Download stalled after ${stallTimeoutMs}ms`));
+          }, stallTimeoutMs);
+        }
+      };
 
-        if (etagMismatch || rangeInvalid) {
+      try {
+        resetStallTimer();
+        const res = await this.fetchWithRedirects(url, { headers, signal: attemptController.signal });
+
+        if (res.status === 416) {
           await res.body?.cancel().catch(() => {});
           await discardPartial();
           startByte = 0;
           meta = undefined;
-          if (attempt === 0) {
+          if (!reset416Used) {
+            reset416Used = true;
             continue;
           }
-          throw new Error(`Failed to resume ${label}: range or ETag mismatch`);
+          throw new Error(`Failed to download ${label}: HTTP 416 Range Not Satisfiable`);
         }
-      } else if (startByte > 0 && res.status === 200) {
-        // Server declined Range (e.g. If-Range mismatch) and returned full payload from byte 0.
-        await discardPartial();
-        startByte = 0;
-        meta = undefined;
-      } else if (startByte === 0 && res.status === 200) {
-        // Fresh download from byte 0.
-      } else {
-        // Never pipe 4xx/5xx error response bodies into the partial archive!
-        await res.body?.cancel().catch(() => {});
-        throw new Error(`Failed to download ${label}: HTTP ${res.status}`);
-      }
 
-      if (!res.body) {
-        throw new Error(`Failed to download ${label}: response body is null`);
-      }
+        if (startByte > 0 && res.status === 206) {
+          const contentRange = res.headers.get('content-range');
+          const rangeMatch = contentRange?.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
+          const rangeStart = rangeMatch ? Number(rangeMatch[1]) : -1;
+          const rangeTotal = rangeMatch && rangeMatch[3] !== '*' ? Number(rangeMatch[3]) : null;
+          const responseEtag = res.headers.get('etag');
+          const etagMismatch = Boolean(meta?.etag && responseEtag && responseEtag !== meta.etag);
+          const rangeInvalid =
+            !rangeMatch ||
+            rangeStart !== startByte ||
+            (rangeTotal !== null && expectedSize > 0 && rangeTotal !== expectedSize);
 
-      const contentLengthHeader = res.headers.get('content-length');
-      if (contentLengthHeader !== null && expectedSize > 0) {
-        const contentLength = Number(contentLengthHeader);
-        if (Number.isFinite(contentLength) && startByte + contentLength > expectedSize) {
-          await res.body.cancel().catch(() => {});
-          throw new Error(`Download size exceeds manifest size for ${label}`);
+          if (etagMismatch || rangeInvalid) {
+            await res.body?.cancel().catch(() => {});
+            await discardPartial();
+            startByte = 0;
+            meta = undefined;
+            if (!reset416Used) {
+              reset416Used = true;
+              continue;
+            }
+            throw new Error(`Failed to resume ${label}: range or ETag mismatch`);
+          }
+        } else if (startByte > 0 && res.status === 200) {
+          await discardPartial();
+          startByte = 0;
+          meta = undefined;
+        } else if (startByte === 0 && res.status === 200) {
+          // Fresh download from byte 0.
+        } else {
+          await res.body?.cancel().catch(() => {});
+          const httpErr = Object.assign(new Error(`Failed to download ${label}: HTTP ${res.status}`), {
+            httpStatus: res.status,
+          });
+          throw httpErr;
         }
-      }
 
-      const responseEtag = res.headers.get('etag') ?? meta?.etag ?? undefined;
-      const responseLastModified = res.headers.get('last-modified') ?? meta?.lastModified ?? undefined;
-      const prefixTarget = Math.min(PREFIX_HASH_LIMIT, expectedSize > 0 ? expectedSize : PREFIX_HASH_LIMIT);
-      const prefixHash = startByte === 0 ? createHash('sha256') : undefined;
-      let prefixCollected = 0;
+        if (!res.body) {
+          throw new Error(`Failed to download ${label}: response body is null`);
+        }
 
-      let bytesDownloaded = startByte;
-      let lastTime = Date.now();
-      let bytesSinceLast = 0;
-      let throttleWindowStart = Date.now();
-      let throttleWindowBytes = 0;
+        const contentLengthHeader = res.headers.get('content-length');
+        if (contentLengthHeader !== null && expectedSize > 0) {
+          const contentLength = Number(contentLengthHeader);
+          if (Number.isFinite(contentLength) && startByte + contentLength > expectedSize) {
+            await res.body.cancel().catch(() => {});
+            throw new Error(`Download size exceeds manifest size for ${label}`);
+          }
+        }
 
-      const self = this;
-      const meterAndThrottle = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
-          (async () => {
-            if (signal?.aborted) {
-              throw signal.reason ?? new Error('Download cancelled');
-            }
-            bytesDownloaded += chunk.length;
-            if (expectedSize > 0 && bytesDownloaded > expectedSize) {
-              throw new Error(`Download exceeded expected size for ${label}`);
-            }
+        const responseEtag = res.headers.get('etag') ?? meta?.etag ?? undefined;
+        const responseLastModified = res.headers.get('last-modified') ?? meta?.lastModified ?? undefined;
+        const prefixTarget = Math.min(PREFIX_HASH_LIMIT, expectedSize > 0 ? expectedSize : PREFIX_HASH_LIMIT);
+        const prefixHash = startByte === 0 ? createHash('sha256') : undefined;
+        let prefixCollected = 0;
 
-            if (prefixHash && prefixCollected < prefixTarget) {
-              const take = Math.min(chunk.length, prefixTarget - prefixCollected);
-              prefixHash.update(chunk.subarray(0, take));
-              prefixCollected += take;
-            }
+        let bytesDownloaded = startByte;
+        let lastTime = Date.now();
+        let bytesSinceLast = 0;
 
-            if (self.options.throttle) {
-              await self.options.throttle(chunk.length, signal);
-            }
-            const cap = self.maxBytesPerSecond;
-            if (cap && cap > 0) {
-              throttleWindowBytes += chunk.length;
-              const elapsedMs = Date.now() - throttleWindowStart;
-              const expectedMs = (throttleWindowBytes / cap) * 1000;
-              if (expectedMs > elapsedMs) {
-                await abortableDelay(expectedMs - elapsedMs, signal);
+        const self = this;
+        const meterAndThrottle = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            (async () => {
+              resetStallTimer();
+              if (attemptController.signal.aborted) {
+                throw attemptController.signal.reason ?? new Error('Download cancelled');
               }
-              if (Date.now() - throttleWindowStart >= 1000) {
-                throttleWindowStart = Date.now();
-                throttleWindowBytes = 0;
+              bytesDownloaded += chunk.length;
+              if (expectedSize > 0 && bytesDownloaded > expectedSize) {
+                throw new Error(`Download exceeded expected size for ${label}`);
+              }
+
+              if (prefixHash && prefixCollected < prefixTarget) {
+                const take = Math.min(chunk.length, prefixTarget - prefixCollected);
+                prefixHash.update(chunk.subarray(0, take));
+                prefixCollected += take;
+              }
+
+              if (self.options.throttle) {
+                await self.options.throttle(chunk.length, attemptController.signal);
+              }
+              if (self.rateLimiter.getLimit() > 0) {
+                await self.rateLimiter.consume(chunk.length, attemptController.signal);
+              }
+
+              bytesSinceLast += chunk.length;
+              const now = Date.now();
+              if (now - lastTime >= 250 || bytesDownloaded === expectedSize) {
+                const elapsedSec = Math.max((now - lastTime) / 1000, 0.001);
+                const speedMBps = bytesSinceLast / (1024 * 1024) / elapsedSec;
+                const total = expectedSize || bytesDownloaded;
+                self.update({
+                  phase: 'downloading',
+                  bytes: bytesDownloaded,
+                  totalBytes: total,
+                  speedMBps: Math.round(speedMBps * 10) / 10,
+                  pausable: true,
+                  cancellable: true,
+                  message: progressFormatter(bytesDownloaded, total, speedMBps),
+                });
+                lastTime = now;
+                bytesSinceLast = 0;
+              }
+            })()
+              .then(() => callback(null, chunk))
+              .catch(err => callback(err instanceof Error ? err : new Error(String(err))));
+          },
+        });
+
+        const fileStream = fsSync.createWriteStream(partFile, { flags: startByte > 0 ? 'a' : 'w' });
+        try {
+          await pipeline(Readable.fromWeb(res.body as never), meterAndThrottle, fileStream, {
+            signal: attemptController.signal,
+          });
+        } catch (err) {
+          // Persist partial metadata so a future resume can validate prefix hash and ETag.
+          if (fsSync.existsSync(partFile)) {
+            const actualDiskSize = (await fs.stat(partFile).catch(() => ({ size: 0 }))).size;
+            if (actualDiskSize > 0) {
+              const pSize = Math.min(PREFIX_HASH_LIMIT, actualDiskSize);
+              const pSha =
+                startByte === 0 && prefixHash && prefixCollected === pSize
+                  ? prefixHash.digest('hex')
+                  : await hashFilePrefix(partFile, pSize).catch(() => '');
+              if (pSha) {
+                const partialMeta: PartialDownloadMeta = {
+                  url,
+                  expectedSha256,
+                  expectedSize,
+                  etag: responseEtag,
+                  lastModified: responseLastModified,
+                  prefixSize: pSize,
+                  prefixSha256: pSha,
+                  bytesWritten: actualDiskSize,
+                };
+                await atomicWriteFile(metaFile, JSON.stringify(partialMeta)).catch(() => {});
+                meta = partialMeta;
+                startByte = actualDiskSize;
               }
             }
+          }
+          throw err;
+        }
 
-            bytesSinceLast += chunk.length;
-            const now = Date.now();
-            if (now - lastTime >= 500) {
-              const speedMBps = (bytesSinceLast / (1024 * 1024)) / ((now - lastTime) / 1000);
-              const total = expectedSize || bytesDownloaded;
-              self.update({
-                phase: 'downloading',
-                bytes: bytesDownloaded,
-                totalBytes: total,
-                speedMBps: Math.round(speedMBps * 10) / 10,
-                message: progressFormatter(bytesDownloaded, total, speedMBps),
-              });
-              lastTime = now;
-              bytesSinceLast = 0;
-            }
-          })()
-            .then(() => callback(null, chunk))
-            .catch(err => callback(err instanceof Error ? err : new Error(String(err))));
-        },
-      });
+        await fsyncExistingFile(partFile);
 
-      const fileStream = fsSync.createWriteStream(partFile, { flags: startByte > 0 ? 'a' : 'w' });
-      try {
-        await pipeline(Readable.fromWeb(res.body as never), meterAndThrottle, fileStream, { signal });
+        if (expectedSize > 0) {
+          const finalStat = await fs.stat(partFile);
+          if (finalStat.size !== expectedSize) {
+            await discardPartial();
+            throw new Error(`Size mismatch for ${label}: expected ${expectedSize}, got ${finalStat.size}`);
+          }
+        }
+
+        const downloadedHash = await this.computeHash(partFile);
+        if (downloadedHash !== expectedSha256) {
+          await discardPartial();
+          throw new Error(`Hash mismatch: expected ${expectedSha256}, got ${downloadedHash}`);
+        }
+
+        if (fsSync.existsSync(targetArchive)) {
+          await fs.unlink(targetArchive).catch(() => {});
+        }
+        await fs.rename(partFile, targetArchive);
+        await fs.unlink(metaFile).catch(() => {});
+        return;
       } catch (err) {
-        // Persist partial metadata so a future resume can validate prefix hash and ETag.
-        if (startByte === 0 && prefixHash && prefixCollected > 0 && fsSync.existsSync(partFile)) {
-          const partialMeta: PartialDownloadMeta = {
-            url,
-            expectedSha256,
-            expectedSize,
-            etag: responseEtag,
-            lastModified: responseLastModified,
-            prefixSize: prefixCollected,
-            prefixSha256: prefixHash.digest('hex'),
-            bytesWritten: bytesDownloaded,
-          };
-          await atomicWriteFile(metaFile, JSON.stringify(partialMeta)).catch(() => {});
+        if (signal?.aborted) {
+          throw signal.reason ?? new Error('Download cancelled');
+        }
+        if (pausedThisAttempt || this.pauseGate.isPaused() || err instanceof DownloadPausedError) {
+          // Live pause cleanly yields to pauseGate and resumes via Range/If-Range without burning retry budget
+          continue;
+        }
+        const status = (err as { httpStatus?: number })?.httpStatus;
+        const isTransient =
+          stalledThisAttempt ||
+          (typeof status === 'number' && [429, 500, 502, 503, 504].includes(status)) ||
+          /ECONNRESET|ETIMEDOUT|fetch failed|terminated|stalled/i.test(
+            err instanceof Error ? err.message : String(err)
+          );
+        if (isTransient && retriesUsed < maxRetries - 1) {
+          retriesUsed++;
+          await abortableDelay(Math.min(2000, 150 * 2 ** (retriesUsed - 1)), signal);
+          continue;
         }
         throw err;
+      } finally {
+        if (stallTimer) clearTimeout(stallTimer);
+        unsubPause();
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
       }
-
-      await fsyncExistingFile(partFile);
-
-      if (expectedSize > 0) {
-        const finalStat = await fs.stat(partFile);
-        if (finalStat.size !== expectedSize) {
-          await discardPartial();
-          throw new Error(`Size mismatch for ${label}: expected ${expectedSize}, got ${finalStat.size}`);
-        }
-      }
-
-      const downloadedHash = await this.computeHash(partFile);
-      if (downloadedHash !== expectedSha256) {
-        await discardPartial();
-        throw new Error(`Hash mismatch: expected ${expectedSha256}, got ${downloadedHash}`);
-      }
-
-      if (fsSync.existsSync(targetArchive)) {
-        await fs.unlink(targetArchive).catch(() => {});
-      }
-      await fs.rename(partFile, targetArchive);
-      await fs.unlink(metaFile).catch(() => {});
-      return;
     }
   }
 
@@ -1597,7 +1756,7 @@ export class GraphicsPackService {
       }
 
       // Extract base archive into isolated staging, verify entries, then atomically commit to Skyrim directory
-      this.update({ phase: 'extracting', message: 'Extracting graphics pack to Skyrim SE...' });
+      this.update({ phase: 'extracting', pausable: false, cancellable: true, message: 'Extracting graphics pack to Skyrim SE...' });
       await this.extractToGame(targetArchive, gameDirectory, controller.signal);
 
       // Apply anti-cheat integrity patch
@@ -1611,10 +1770,15 @@ export class GraphicsPackService {
         throw new Error(`Integrity verification failed: ${check.mismatched.slice(0, 5).join(', ')}`);
       }
 
-      // Activate all plugins in canonical Master-First order
-      this.update({ message: 'Locking canonical Master-First load order in plugins.txt...' });
-      await this.activatePlugins(manifest, orderDirectory);
-      await this.enforceSkyrimPrefs();
+      // Atomic activation phase: non-cancellable to prevent partial plugins.txt / INI state
+      this.committing = true;
+      try {
+        this.update({ pausable: false, cancellable: false, message: 'Locking canonical Master-First load order in plugins.txt...' });
+        await this.activatePlugins(manifest, orderDirectory);
+        await this.enforceSkyrimPrefs();
+      } finally {
+        this.committing = false;
+      }
 
       // Auto-clean extracted base ZIP archive from r2-cache after full SHA-256 verification succeeds.
       await fs.unlink(targetArchive).catch(() => {});
@@ -1622,6 +1786,8 @@ export class GraphicsPackService {
       this.update({
         phase: 'complete',
         installed: true,
+        pausable: false,
+        cancellable: false,
         version: manifest.version,
         availableVersion: manifest.version,
         message: `✓ Graphics & Anti-Cheat Pack v${manifest.version} installed & locked! Ready to play.`,
@@ -1632,17 +1798,27 @@ export class GraphicsPackService {
       const isCancelled = controller.signal.aborted || /cancel|abort/i.test(err?.message ?? '');
       this.update({
         phase: isCancelled ? 'cancelled' : 'error',
+        pausable: false,
+        cancellable: false,
         message: isCancelled ? 'Download cancelled' : `Error: ${err?.message ?? String(err)}`,
         error: err?.message ?? String(err),
       });
       throw err;
     } finally {
+      this.committing = false;
+      this.pauseGate.resume();
       this.controller = undefined;
     }
   }
 
-  cancel() {
+  cancel(): boolean {
+    if (this.committing) {
+      // Protect atomic commit phase from unsafe mid-write cancellation
+      return false;
+    }
+    this.pauseGate.resume();
     this.controller?.abort(new Error('Download cancelled'));
+    return true;
   }
 
   private async computeHash(filePath: string): Promise<string> {

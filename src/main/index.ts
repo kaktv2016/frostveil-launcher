@@ -32,10 +32,10 @@ import {durableWriteJson, loadSettingsWithMigration} from './settings';
 import {DefaultCrashLogReader, GameLifecycleMonitor} from './game-lifecycle';
 import {LauncherTrayController, applyStartWithWindows} from './tray';
 import {clampWindowBounds} from './window-state';
-import {buildDiagnosticSummaryText, writeRedactedSupportBundle} from './diagnostics-export';
+import {buildDiagnosticSummaryText, serializeRedactedSupportBundle, writeRedactedSupportBundle} from './diagnostics-export';
 import {DEFAULT_OFFLINE_COMMUNITY_FEED, fetchCommunityFeed, validateCommunityUrl} from './community-feed';
 import {DiscordRpcClient} from './discord-rpc';
-import {CasPreDownloadService} from './cas/predownload';
+import {CasRuntimeCoordinator, resolveCasDistributionConfig} from './cas';
 import {ResumableDownloadManager} from './download-manager';
 import {classifyError, formatIpcErrorMessage, nextOperationId, redactSensitiveText} from '../shared/errors';
 import {DEFAULT_USER_PREFERENCES, type DiscoveredLibrary, type Language} from '../shared/lifecycle';
@@ -138,20 +138,29 @@ async function start() {
     void discordRpc.setEnabled(true);
   }
 
-  // Unified resumable download manager + isolated CAS Pre-Download service
+  // Unified resumable download manager + trusted CAS & Pre-Download Runtime Coordinator
+  const casConfig = await resolveCasDistributionConfig({
+    isPackaged: app.isPackaged,
+    devMode,
+    stagingConfigPath:
+      !app.isPackaged || devMode ? process.env.FROSTVEIL_CAS_STAGING_CONFIG?.trim() || undefined : undefined,
+  });
   const downloadManager = new ResumableDownloadManager({
     limitBytesPerSec: (settings.downloadLimitKBps ?? 0) * 1024,
+    allowLoopbackHttp: casConfig.allowLoopbackHttp,
   });
-  const preDownload = new CasPreDownloadService({
-    preDownloadDir: path.join(storage, 'cache', 'cas-predownload'),
-    casCacheDir: path.join(storage, 'cache', 'cas'),
-    trustKeys: {},
+  let pushOperationProgress: (progress: Dashboard['operationProgress']) => void = () => {};
+  const casCoordinator = new CasRuntimeCoordinator({
+    storageDir: storage,
+    config: casConfig,
     currentLauncherVersion: app.getVersion(),
     downloadManager,
-    isGameRunning: () => gameLifecycle.isRunningOrUnsafe(),
+    isGameRunning: isGameRunningOrUnsafe,
+    onProgress: progress => pushOperationProgress(progress),
   });
+  const preDownload = casCoordinator.preDownload;
   if (!fixture && !smoke) {
-    await preDownload.recoverFromDisk().catch(() => {});
+    await casCoordinator.recoverOnStartup().catch(() => {});
   }
 
   const state: Dashboard = {
@@ -185,11 +194,14 @@ async function start() {
 
   const runtimePreparation = new RuntimePreparation(storage, bundledRuntimePolicy, skyrimDocsDir, mainPlay);
   state.runtimePreparation = runtimePreparation.snapshot();
-  const downloads = new ProductionDownloads(storage, app.getVersion(), undefined, undefined, isGameRunningOrUnsafe);
+  const initialLimitBps = (settings.downloadLimitKBps ?? 0) * 1024;
+  const downloads = new ProductionDownloads(storage, app.getVersion(), undefined, undefined, isGameRunningOrUnsafe, {
+    limitBytesPerSec: initialLimitBps,
+  });
   state.productionDownloads = downloads.snapshot();
   const graphicsPack = new GraphicsPackService(storage, {
     documentsDir,
-    maxBytesPerSecond: (settings.downloadLimitKBps ?? 0) * 1024,
+    maxBytesPerSecond: initialLimitBps,
   });
   state.graphicsPack = graphicsPack.snapshot();
 
@@ -488,6 +500,10 @@ async function start() {
       window.webContents.send(channel, payload);
     }
   };
+  pushOperationProgress = progress => {
+    state.operationProgress = progress ?? null;
+    sendSafe('launcher:operation-progress', state.operationProgress);
+  };
 
   let boundsSaveTimer: ReturnType<typeof setTimeout> | undefined;
   const scheduleBoundsSave = () => {
@@ -620,30 +636,63 @@ async function start() {
     gameLifecycle.start();
   }
 
+  const notifyIfAllowed = (title: string, body: string) => {
+    if (smoke || fixture || isDisposableUpdateTest) return;
+    if (settings.notificationsEnabled === false) return;
+    if (gameLifecycle.isRunningOrUnsafe()) return;
+    tray.notify(title, body, true);
+  };
+
+  let lastPreDownloadPhase = preDownload.getState().phase;
   const unsubscribePreDownload = preDownload.onStateChange(snapshot => {
+    const prev = lastPreDownloadPhase;
+    lastPreDownloadPhase = snapshot.phase;
     state.preDownload = snapshot;
     sendSafe('launcher:predownload-state', snapshot);
+    if (snapshot.phase === 'staged' && prev !== 'staged') {
+      notifyIfAllowed(
+        t(getLanguage(), 'notify.preDownloadCompleteTitle'),
+        t(getLanguage(), 'notify.preDownloadCompleteBody', {version: snapshot.targetVersion ?? 'next'})
+      );
+    }
   });
+  let lastRuntimePhase = runtimePreparation.snapshot().phase;
   const unsubscribeRuntime = runtimePreparation.subscribe(snapshot => {
+    const prev = lastRuntimePhase;
+    lastRuntimePhase = snapshot.phase;
     state.runtimePreparation = snapshot;
     sendSafe('launcher:runtime-preparation-state', snapshot);
+    if (snapshot.phase === 'ready' && ['downloading', 'staging', 'applying'].includes(prev)) {
+      notifyIfAllowed(t(getLanguage(), 'notify.runtimeCompleteTitle'), t(getLanguage(), 'notify.runtimeCompleteBody'));
+    }
   });
+  let lastDownloadsPhase = downloads.snapshot().phase;
   const unsubscribeDownloads = downloads.subscribe(snapshot => {
+    const prev = lastDownloadsPhase;
+    lastDownloadsPhase = snapshot.phase;
     state.productionDownloads = snapshot;
     sendSafe('launcher:production-downloads-state', snapshot);
+    if (snapshot.phase === 'complete' && ['checking', 'downloading', 'paused'].includes(prev)) {
+      notifyIfAllowed(t(getLanguage(), 'notify.serverPackCompleteTitle'), t(getLanguage(), 'notify.serverPackCompleteBody'));
+    }
   });
+  let lastGraphicsPhase = graphicsPack.snapshot().phase;
   const unsubscribeGraphicsPack = graphicsPack.subscribe(snapshot => {
+    const prev = lastGraphicsPhase;
+    lastGraphicsPhase = snapshot.phase;
     state.graphicsPack = snapshot;
     sendSafe('launcher:graphics-pack-state', snapshot);
+    if (snapshot.phase === 'complete' && ['downloading', 'extracting', 'paused'].includes(prev)) {
+      notifyIfAllowed(t(getLanguage(), 'notify.graphicsCompleteTitle'), t(getLanguage(), 'notify.graphicsCompleteBody'));
+    }
   });
   const unsubscribeUpdate = updater.subscribe(snapshot => {
     state.launcherUpdate = snapshot;
     sendSafe('launcher:update-state', snapshot);
     if (snapshot.state === 'downloaded' && snapshot.availableVersion) {
-      tray.notify(
+      notifyIfAllowed(
         t(getLanguage(), 'update.availableTitle', {version: snapshot.availableVersion}),
-        t(getLanguage(), 'update.downloadedDesc'),
-        settings.notificationsEnabled !== false
+        t(getLanguage(), 'update.downloadedDesc')
       );
     }
   });
@@ -738,6 +787,7 @@ async function start() {
     'request-close-game',
     'dismiss-crash-notice',
     'copy-diagnostic-summary',
+    'preview-support-bundle',
     'export-support-bundle',
     'open-game-folder',
     'open-logs-folder',
@@ -758,6 +808,7 @@ async function start() {
     'check-predownload',
     'cancel-predownload',
     'copy-diagnostic-summary',
+    'preview-support-bundle',
     'export-support-bundle',
     'open-game-folder',
     'open-logs-folder',
@@ -830,21 +881,51 @@ async function start() {
     const d = runtimeDirectories();
     await runtimePreparation.inspect(d.game, d.config);
   });
+  let casOperation: AbortController | undefined;
+  const runCasSync = async (mode: 'play' | 'prepare' | 'repair') => {
+    if (!settings.directory) throw Error('Select your Skyrim installation first');
+    const controller = new AbortController();
+    casOperation = controller;
+    try {
+      const outcome = await casCoordinator.syncForPlayOrRepair(settings.directory, {
+        mode,
+        signal: controller.signal,
+      });
+      if (outcome.usedCas) {
+        await log(
+          `CAS ${mode} v${outcome.result.version}: ${outcome.result.filesApplied} applied, ${outcome.result.filesUnchanged} reused, ${outcome.result.bytesDownloaded} B (${outcome.result.httpRequests} req)`
+        );
+        notifyIfAllowed(t(getLanguage(), 'notify.casCompleteTitle'), t(getLanguage(), 'notify.casCompleteBody'));
+      }
+      return outcome;
+    } finally {
+      if (casOperation === controller) casOperation = undefined;
+      pushOperationProgress(null);
+    }
+  };
+
   handler('verify-runtime', async arg => {
     noArgument(arg);
     const d = runtimeDirectories();
+    if (casCoordinator.isEnabled()) {
+      await runCasSync('repair');
+    }
     await runtimePreparation.verifyFull(d.game, d.config);
     await scan();
   });
   handler('prepare-runtime', async arg => {
     noArgument(arg);
     const d = runtimeDirectories();
+    if (casCoordinator.isEnabled()) {
+      await runCasSync('prepare');
+    }
     await runtimePreparation.prepare(d.game, d.config);
     await scan();
   });
   handler('cancel-runtime', async arg => {
     noArgument(arg);
     runtimePreparation.cancel();
+    casOperation?.abort(Error('CAS operation cancelled'));
     graphicsPreparation?.abort(Error('Runtime preparation cancelled'));
     graphicsPack.cancel();
     downloads.cancel();
@@ -904,6 +985,7 @@ async function start() {
     if (settings.downloadLimitKBps !== prevLimit) {
       const bps = (settings.downloadLimitKBps ?? 0) * 1024;
       graphicsPack.setMaxBytesPerSecond(bps);
+      downloads.setMaxBytesPerSecond(bps);
       downloadManager.setBandwidthLimit(bps);
     }
     if (settings.startWithWindows !== prevStartWithWindows) {
@@ -941,13 +1023,21 @@ async function start() {
   handler('pause-download', async arg => {
     noArgument(arg);
     downloadManager.pause();
+    graphicsPack.pause();
+    downloads.pause();
     await preDownload.pause();
+    state.graphicsPack = graphicsPack.snapshot();
+    state.productionDownloads = downloads.snapshot();
     state.preDownload = preDownload.getState();
   });
   handler('resume-download', async arg => {
     noArgument(arg);
     downloadManager.resume();
+    graphicsPack.resume();
+    downloads.resume();
     await preDownload.resume();
+    state.graphicsPack = graphicsPack.snapshot();
+    state.productionDownloads = downloads.snapshot();
     state.preDownload = preDownload.getState();
   });
   handler('check-predownload', async arg => {
@@ -968,6 +1058,9 @@ async function start() {
   handler('apply-predownload', async arg => {
     noArgument(arg);
     if (!settings.directory) throw Error('Select your Steam Skyrim installation first');
+    if (await isGameRunningOrUnsafe()) {
+      throw Error('Skyrim or SKSE is currently running; close the game before applying pre-download');
+    }
     await preDownload.apply(settings.directory);
     state.preDownload = preDownload.getState();
     await scan();
@@ -978,13 +1071,18 @@ async function start() {
     clipboard.writeText(summary);
     return {ok: true, summary};
   });
+  rawHandler('preview-support-bundle', async arg => {
+    noArgument(arg);
+    const preview = serializeRedactedSupportBundle(state);
+    return {ok: true, ...preview};
+  });
   rawHandler('export-support-bundle', async arg => {
     noArgument(arg);
     if (smoke) return {ok: false, cancelled: true};
     const save = await dialog.showSaveDialog(window, {
       title: t(getLanguage(), 'diag.exportBundle'),
       defaultPath: `frostveil-support-${new Date().toISOString().slice(0, 10)}.json`,
-      filters: [{name: 'JSON Support Bundle', extensions: ['json']}],
+      filters: [{name: t(getLanguage(), 'dialog.supportBundleFilter'), extensions: ['json']}],
     });
     if (save.canceled || !save.filePath) return {ok: false, cancelled: true};
     const result = await writeRedactedSupportBundle(save.filePath, state);
@@ -1063,7 +1161,7 @@ async function start() {
     noArgument(arg);
     if (smoke) throw Error('External folders are disabled in fixture smoke');
     const selected = (
-      await dialog.showOpenDialog(window, {properties: ['openDirectory'], title: 'Choose extracted SkyUI folder (read-only verification)'})
+      await dialog.showOpenDialog(window, {properties: ['openDirectory'], title: t(getLanguage(), 'dialog.chooseSkyuiDir')})
     ).filePaths[0];
     if (selected) state.externalMod = await inspectSkyUI(selected);
   });
@@ -1078,7 +1176,7 @@ async function start() {
     noArgument(arg);
     const selected = fixture
       ? path.join(fixture, 'game')
-      : (await dialog.showOpenDialog(window, {properties: ['openDirectory'], title: 'Select folder containing SkyrimSE.exe'})).filePaths[0];
+      : (await dialog.showOpenDialog(window, {properties: ['openDirectory'], title: t(getLanguage(), 'dialog.chooseGameDir')})).filePaths[0];
     if (selected) {
       selectInstallation(state, selected);
       settings = state.settings;
@@ -1242,14 +1340,19 @@ async function start() {
         const orderDirectory = fixture
           ? path.join(fixture, 'order')
           : path.join(process.env.LOCALAPPDATA ?? '', 'Skyrim Special Edition');
-        if (!fixture) {
+        const casOutcome = await runCasSync('play');
+        if (!casOutcome.usedCas) {
+          if (!fixture) {
+            await runtimePreparation.prepare(settings.directory, orderDirectory);
+            await runtimePreparation.beginModpack(settings.directory, orderDirectory);
+            await prepareGraphics(orderDirectory);
+            await repairClientForPlay(settings.directory, storage, isGameRunningOrUnsafe);
+          }
+          await downloads.prepareForPlay(settings.directory, orderDirectory);
+          if (!fixture) await runtimePreparation.completeModpack(settings.directory, orderDirectory);
+        } else if (!fixture) {
           await runtimePreparation.prepare(settings.directory, orderDirectory);
-          await runtimePreparation.beginModpack(settings.directory, orderDirectory);
-          await prepareGraphics(orderDirectory);
-          await repairClientForPlay(settings.directory, storage, isGameRunningOrUnsafe);
         }
-        await downloads.prepareForPlay(settings.directory, orderDirectory);
-        if (!fixture) await runtimePreparation.completeModpack(settings.directory, orderDirectory);
       }
       const current = await scan(!smoke && !fixture);
       if (!current) throw Error('No installation selected');
