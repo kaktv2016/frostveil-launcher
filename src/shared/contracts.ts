@@ -3,6 +3,7 @@ export interface Dashboard {runtimePreparation?:import('./runtime-contracts').Ru
 export interface LauncherApi {
  inspectRuntime():Promise<Dashboard>;verifyRuntime():Promise<Dashboard>;prepareRuntime():Promise<Dashboard>;restoreRuntime():Promise<Dashboard>;cancelRuntime():Promise<Dashboard>;
  inspectStorage():Promise<Dashboard>;cleanStorage(categories?:import('./storage-contracts').CleanableStorageCategoryId[]):Promise<Dashboard>;
+ minimizeWindow():Promise<Dashboard>;closeWindow():Promise<Dashboard>;
  onRuntimePreparation(listener:(state:import('./runtime-contracts').RuntimePreparationState)=>void):()=>void;
 }
 export type FileStatus='LOCAL BASELINE MATCH'|'MISSING'|'DIFFERENT'|'UNVERIFIED';

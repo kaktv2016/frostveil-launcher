@@ -77,9 +77,27 @@ export class RuntimePreparation {
   const recovery=await RuntimeTransaction.forRecovery(c.grant,c.guard);await recovery.recover();
   const p=await this.loadPolicy(signal);await this.ledger(c.store,p);const tx=await RuntimeTransaction.open(c.grant,p,c.guard,{iniDirectories:this.iniDirectory?[config,this.iniDirectory]:[config],steamStamp:c.steamStamp,persistHashCache:true,onProgress:pr=>this.onVerifyProgress(pr)}),plan=await tx.inspect();this.update({...plan,progress:undefined});
   if(plan.changedFiles){
-   const required=plan.backupBytes+plan.stagingBytes+plan.downloadBytes*2+128*1024**2;
-   for(const root of [c.grant.installation,c.grant.payloads,this.storage,c.grant.configDirectory!]){const stat=await fs.statfs(root);if(Number(stat.bavail)*Number(stat.bsize)<required)throw Error('Insufficient disk space for download, staging and original-file backups');}
    const needed=await tx.neededPayloads();
+   const neededBytes=needed.reduce((sum,rel)=>sum+(p.files.find(f=>f.path===rel)?.size??0),0);
+   const payloadDrive=path.parse(path.resolve(c.grant.payloads)).root.toLowerCase();
+   const payloadRequired=plan.backupBytes+plan.stagingBytes+neededBytes+512*1024**2;
+   const largestFile=p.files.reduce((max,f)=>Math.max(max,f.size),0);
+   const requirements:[string,number][]=[
+    [c.grant.payloads,payloadRequired],
+    [this.storage,path.parse(path.resolve(this.storage)).root.toLowerCase()===payloadDrive?payloadRequired:512*1024**2],
+    [c.grant.installation,path.parse(path.resolve(c.grant.installation)).root.toLowerCase()===payloadDrive?payloadRequired:largestFile+256*1024**2],
+    [c.grant.configDirectory!,64*1024**2],
+   ];
+   const perDrive=new Map<string,{root:string;need:number}>();
+   for(const [root,need] of requirements){
+    const drive=path.parse(path.resolve(root)).root.toLowerCase();
+    const prev=perDrive.get(drive);
+    if(!prev||need>prev.need)perDrive.set(drive,{root,need});
+   }
+   for(const {root,need} of perDrive.values()){
+    const stat=await fs.statfs(root),free=Number(stat.bavail)*Number(stat.bsize);
+    if(free<need)throw Error(`พื้นที่ไดรฟ์ ${path.parse(path.resolve(root)).root} ไม่พอ (ต้องการ ${(need/1024**3).toFixed(1)} GB, เหลือ ${(free/1024**3).toFixed(1)} GB) — Insufficient disk space for download, staging and original-file backups`);
+   }
    const digest=createHash('sha256').update(JSON.stringify({depots:p.depots,files:p.files})).digest('hex'),cache=path.join(c.grant.payloads,'steam-depots',digest);await safeDirectory(cache);
    let source=cache;if(needed.length){const helper=await ensureDepotHelper(this.storage,p,signal);source=await acquireDepots(p,helper,cache,signal,(phase,message,authQr)=>this.update({phase,message,authQr}),needed);}
    this.update({phase:'applying',message:'ตรวจครบแล้ว กำลังเตรียม runtime และพักส่วนเสริมที่ไม่ใช้',progress:undefined,authQr:undefined});await tx.apply(source,signal);if(needed.length)await tx.clearAcquiredCopies(source,needed);

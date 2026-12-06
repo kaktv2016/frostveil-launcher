@@ -1,43 +1,602 @@
+import React, {useState, useEffect} from 'react';
+import {createRoot} from 'react-dom/client';
+import type {Dashboard, LauncherApi} from '../shared/contracts';
+import './style.css';
+import {LAUNCHER_BACKGROUNDS, pickRandomBackgroundIndex} from './backgrounds';
 import {RuntimePanel} from './RuntimePanel';
 import {StoragePanel} from './StoragePanel';
 import {DownloadPanel} from './DownloadPanel';
 import {ManagementPanel} from './ManagementPanel';
 import {DistributionPanel} from './DistributionPanel';
-import React,{useState,useEffect} from 'react';
-import {createRoot} from 'react-dom/client';
-import type {Dashboard,LauncherApi} from '../shared/contracts';
-import './style.css';
 import {InstallerPanel} from './InstallerPanel';
 import {ModpackPanel} from './ModpackPanel';
-declare global{interface Window{launcher:LauncherApi;}}
-function App(){
- const [data,setData]=useState<Dashboard|null>(null),[tab,setTab]=useState('Dashboard'),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const act=async(fn:()=>Promise<Dashboard>)=>{setBusy(true);setError('');try{setData(await fn());}catch(e){setError(e instanceof Error?e.message:'Operation failed');try{setData(await window.launcher.status());}catch{/* preserve the displayed error if the bridge itself is unavailable */}}finally{setBusy(false);}};
- useEffect(()=>{void act(()=>window.launcher.scan());},[]);
- useEffect(()=>window.launcher.onProductionDownloads(productionDownloads=>setData(previous=>previous?{...previous,productionDownloads}:previous)),[]);
- useEffect(()=>window.launcher.onUpdate(launcherUpdate=>setData(previous=>previous?{...previous,launcherUpdate}:previous)),[]);
- useEffect(()=>window.launcher.onModpack(modpack=>setData(previous=>previous?{...previous,modpack}:previous)),[]);
- useEffect(()=>window.launcher.onInstaller(installer=>setData(previous=>previous?{...previous,installer}:previous)),[]);
- useEffect(()=>window.launcher.onDistribution(distribution=>setData(previous=>previous?{...previous,distribution}:previous)),[]);
- useEffect(()=>window.launcher.onManagement(management=>setData(previous=>previous?{...previous,management}:previous)),[]);
- useEffect(()=>window.launcher.onManagementFixture(managementFixture=>setData(previous=>previous?{...previous,managementFixture}:previous)),[]);
- useEffect(()=>window.launcher.onGraphicsPack(graphicsPack=>setData(previous=>previous?{...previous,graphicsPack}:previous)),[]);
- useEffect(()=>window.launcher.onRuntimePreparation(runtimePreparation=>setData(previous=>previous?{...previous,runtimePreparation}:previous)),[]);
- const scan=data?.scan;
- const clientFiles=scan?.files.filter(file=>file.component==='client'||file.component==='configuration')??[];
- const clientMatch=clientFiles.length>0&&clientFiles.every(file=>file.status==='LOCAL BASELINE MATCH');
- const refresh=()=>act(()=>window.launcher.scan());
- const activeRuntimePhases=new Set(['checking','authentication','downloading','staging','applying','restoring']);
- const busyStatus=activeRuntimePhases.has(data?.runtimePreparation?.phase??'')?data?.runtimePreparation?.message:data?.productionDownloads&&data.productionDownloads.phase!=='idle'?data.productionDownloads.message:data?.runtimePreparation?.message??'กำลังตรวจสอบความพร้อมก่อนเปิดเกม…';
- const activeProgress=activeRuntimePhases.has(data?.runtimePreparation?.phase??'')?data?.runtimePreparation?.progress:undefined;
- return <div className="shell"><aside><div className="brand"><span className="crest">ᚠ</span><div>FROSTVEIL<span>Skyrim Multiplayer Roleplay</span></div></div><div className="nav-label">YOUR JOURNEY</div><nav>{['Dashboard','Installation','Updates','Diagnostics'].map(name=><button key={name} className={tab===name?'selected':''} onClick={()=>setTab(name)}>{name}<span>›</span></button>)}</nav><div className="aside-bottom"><span className="dot"/>TRUSTED DISTRIBUTION<div>Downloads and installation</div><small>Launcher {data?.version??'0.1.7'} · L4-C</small></div></aside>
- <main><header><div><span className="eyebrow">SKYRIM RP / LAUNCHER FOUNDATION</span><h1>{tab}</h1></div><span className="pill">STEAM · SE 1.6.1170</span></header>{error&&<div className="error" role="alert">{error}</div>}
- <RuntimePanel state={data?.runtimePreparation} busy={busy} onInspect={()=>act(()=>window.launcher.inspectRuntime())} onVerify={()=>act(()=>window.launcher.verifyRuntime())} onPrepare={()=>act(()=>window.launcher.prepareRuntime())} onRestore={()=>act(()=>window.launcher.restoreRuntime())} onCancel={()=>{void window.launcher.cancelRuntime().catch(e=>setError(e instanceof Error?e.message:'Cancel failed'));}}/>{tab==='Dashboard'&&<><section className="hero"><svg className="mountains" viewBox="0 0 800 280" aria-hidden="true"><path d="M0 260 155 100 255 205 430 15 605 190 710 70 800 260Z"/><path d="m365 90 65-75 76 83-75-37Z" className="snow"/></svg><div className="hero-content"><span className="eyebrow">A WORLD TO CALL YOUR OWN</span><h2>Your story starts here.</h2><p>กลับสู่โลก Skyrim กับตัวละครและเรื่องราวของคุณ</p><div className="hero-foot"><button className="primary" disabled={busy||!data?.settings.directory} onClick={()=>act(()=>window.launcher.play())}>{busy?'WORKING…':'PLAY SKYRIM RP'}<span>↗</span></button><span className="muted">ตรวจและซ่อมไฟล์เซิร์ฟเวอร์อัตโนมัติก่อนเข้าเกม<br/>Launch through your existing SKSE</span></div>{busy&&<><p role="status">{busyStatus}</p>{activeProgress&&activeProgress.total>0&&<progress aria-label="Play verification progress" max={activeProgress.total} value={activeProgress.current} style={{width:'100%',maxWidth:'420px'}}/>}</>}</div></section>
- <div className="cards"><article><span className="eyebrow">GAME RUNTIME</span><h3>{scan?.runtime||'Not scanned'}</h3><p>{scan?.runtime==='1.6.1170.0'?'Pinned Steam runtime detected':'Exact version requires verification'}</p></article><article><span className="eyebrow">SKSE</span><h3>{scan?.skseRuntime==='0.2.2.6'?'2.2.6':scan?.skseRuntime||'Not scanned'}</h3><p>{scan?.skseLoader==='0.2.2.6'&&scan.skseRuntime==='0.2.2.6'?'Loader + matching runtime DLL detected':'Loader/runtime verification required'}</p></article><article><span className="eyebrow">SKYMP CLIENT</span><h3>{clientMatch?'Baseline match':'Needs verification'}</h3><p>Local solo-verified file hashes</p></article><article><span className="eyebrow">WORLD &amp; ANTI-CHEAT</span><h3>{data?.graphicsPack?.installed?'Verified':'Required (R2)'}</h3><p>{data?.graphicsPack?.installed?'27 plugins · SHA-256 locked':'Auto-verified on Play'}</p></article></div>
- <section className="panel"><div className="section-title"><h3>Installation readiness</h3><button className="secondary" disabled={busy} onClick={refresh}>Re-scan</button></div><p className={scan?.ready?'ok':'muted'}>{scan?.ready?'READY — local compatibility baseline matches':'NOT READY — scan or select your existing installation'}</p>{data?.productionDownloads?.installed?<p className="ok">✓ Signed server pack files verified</p>:<p className="muted">ℹ กด Play เพื่อตรวจและดาวน์โหลดไฟล์ที่ขาดให้อัตโนมัติ</p>}{data?.graphicsPack?.installed?<p className="ok">✓ Mandatory World &amp; Graphics Pack v{data?.graphicsPack?.version ?? '1.0.1'} verified (46/46 SHA-256 Anti-Cheat hashes match)</p>:<p className="muted">ℹ กด Play เพื่อตรวจสอบความถูกต้องของไฟล์โลกและ Anti-Cheat อัตโนมัติ</p>}<p className="muted">Play checks the signed pack before launching. Missing approved SKSE, SkyMP, SkyUI and graphics files download automatically. Skyrim itself must be installed through Steam.</p>{scan?.errors.slice(0,4).map(e=><p className="failure" key={e}>{e}</p>)}</section></>}
- {tab==='Installation'&&<><section className="panel"><span className="eyebrow">EXISTING GAME INSTALLATION</span><h3>Skyrim Special Edition</h3><p className="path">{data?.settings.directory||'No installation selected'}</p><div className="actions"><button className="primary" disabled={busy} onClick={()=>act(()=>window.launcher.chooseDirectory())}>Select folder</button><button className="secondary" disabled={busy} onClick={refresh}>Re-scan installation</button></div></section><StoragePanel state={data?.storage} busy={busy} onInspect={()=>act(()=>window.launcher.inspectStorage())} onClean={categories=>act(()=>window.launcher.cleanStorage(categories))}/><section className="panel"><h3>Baseline backup</h3><p>สำรองเฉพาะไฟล์ client/config ที่กำหนด ไม่รวมตัวเกมหรือ saves</p><button className="secondary" disabled={busy||!data?.settings.directory} onClick={()=>act(()=>window.launcher.backup())}>Create Baseline Backup</button>{data?.backup&&<><p className="ok">VERIFIED · {data.backup.files} files · {data.backup.bytes.toLocaleString()} bytes</p><p className="path">{data.backup.directory}</p>{data.backup.skipped.map(p=><p key={p}>Not backed up: {p}</p>)}</>}</section><section className="panel"><h3>Component evidence</h3><div className="file-list">{scan?.files.map(file=><div key={file.path}><span>{file.path}</span><small className={file.status==='LOCAL BASELINE MATCH'?'ok':'failure'}>{file.status}</small></div>)}</div></section></>}
- {tab==='Updates'&&<><section className="panel"><h3>Launcher updates</h3><p>Installed: {data?.version} · Available: {data?.launcherUpdate?.availableVersion??'Not detected'}{data?.launcherUpdate?.minimumLauncherVersion?` · Min launcher: ${data.launcherUpdate.minimumLauncherVersion}`:''}</p><p>Publisher trust: {data?.launcherUpdate?.publisherTrust??'unconfigured'} · Verification: {data?.launcherUpdate?.verification??'unconfigured'}{data?.launcherUpdate?.keyId?` · Key: ${data.launcherUpdate.keyId}`:''}</p><p className="path">https://github.com/kaktv2016/frostveil-launcher/releases</p><p className="ok">{data?.launcherUpdate?.state??'idle'}</p><p>{data?.launcherUpdate?.message}</p><label>Active update channel: Stable <select disabled={busy} value={data?.settings.channel??'stable'} onChange={e=>act(()=>window.launcher.setChannel(e.target.value as 'stable'|'beta'))}><option value="stable">Stable</option><option value="beta" disabled>Beta — disabled in L2</option></select></label><p className="muted">Beta isolation is not yet verified. Retained beta preferences do not enable beta updates.</p>{data?.launcherUpdate?.releaseNotes&&<p className="release-notes">{data.launcherUpdate.releaseNotes}</p>}{data?.launcherUpdate?.progress&&<div><progress aria-label="Download progress" max="100" value={data.launcherUpdate.progress.percent}/><p>{data.launcherUpdate.progress.percent.toFixed(1)}% · {data.launcherUpdate.progress.transferred.toLocaleString()} / {data.launcherUpdate.progress.total.toLocaleString()} bytes · {data.launcherUpdate.progress.bytesPerSecond.toLocaleString()} bytes/s</p></div>}<div className="actions">{!['downloading','installing','downloaded','deferred'].includes(data?.launcherUpdate?.state??'')&&<button className="secondary" disabled={busy} onClick={()=>act(()=>window.launcher.checkUpdate())}>{data?.launcherUpdate?.state==='error'?'Retry / Check for Updates':'Check for Updates'}</button>}{data?.launcherUpdate?.canDownload&&<button className="primary" disabled={busy} onClick={()=>act(()=>window.launcher.downloadUpdate())}>Download Update</button>}{data?.launcherUpdate?.canInstall&&<button className="primary" disabled={busy} onClick={()=>act(()=>window.launcher.installUpdate())}>Restart &amp; Update</button>}{data?.launcherUpdate?.state==='downloaded'&&<button className="secondary" disabled={busy} onClick={()=>act(()=>window.launcher.deferUpdate())}>Later</button>}</div><p className="muted">Self-install requires an Ed25519-verified release manifest, verified installer hashes, and an installed NSIS build. Unpacked/development builds cannot self-install.</p>{data?.launcherUpdate?.recoveryFallback&&<p className="muted">{data.launcherUpdate.recoveryFallback}</p>}</section><DownloadPanel state={data?.productionDownloads} external={data?.externalMod} graphicsPack={data?.graphicsPack} busy={busy} onDownload={()=>act(()=>window.launcher.downloadServerFiles())} onCancel={()=>act(()=>window.launcher.cancelServerFiles())} onSource={()=>act(()=>window.launcher.openSkyUISource())} onInspect={()=>act(()=>window.launcher.inspectSkyUI())} onDownloadGraphics={()=>act(()=>window.launcher.downloadGraphicsPack())} onCancelGraphics={()=>act(()=>window.launcher.cancelGraphicsPack())}/><ManagementPanel state={data?.management} fixture={data?.managementFixture} busy={busy} onInspect={()=>act(()=>window.launcher.inspectManagement())} onPrepare={intent=>act(()=>window.launcher.prepareManagement(intent))} onApply={hash=>act(()=>window.launcher.applyManagement(hash))} onCancel={()=>act(()=>window.launcher.cancelManagement())} onRollback={()=>act(()=>window.launcher.rollbackManagement())} onRecover={()=>act(()=>window.launcher.recoverManagement())} onFixture={()=>act(()=>window.launcher.runManagementFixture())}/><details className="panel" data-testid="development-tools"><summary>Developer tests</summary><ModpackPanel state={data?.modpack} busy={busy} onScan={()=>void act(()=>window.launcher.scanModpack())} onCancel={()=>{void window.launcher.cancelModpackScan().catch(()=>setError('Could not cancel scan'));}}/><DistributionPanel onRunLevelB={()=>void act(()=>window.launcher.runLevelBSandbox())} state={data?.distribution} busy={busy} onCheck={()=>void act(()=>window.launcher.checkDistribution())} onRun={()=>void act(()=>window.launcher.runDistributionSandbox())} onCancel={()=>void window.launcher.cancelDistribution().catch(()=>setError('Could not cancel distribution'))} onRollback={()=>void act(()=>window.launcher.rollbackDistribution())} onRecover={()=>void act(()=>window.launcher.recoverDistribution())}/><InstallerPanel state={data?.installer} busy={busy} onRun={()=>void act(()=>window.launcher.runInstallerSandbox())} onCancel={()=>{void window.launcher.cancelInstallerSandbox().catch(()=>setError('Could not cancel sandbox'));}}/></details></>}
- {tab==='Diagnostics'&&<section className="panel"><h3>Local diagnostics</h3><p>Last scan: {scan?.scannedAt??'Not scanned'}</p><p className="path">{scan?.directory}</p><p>SKSE loader: {scan?.skseLoader||'UNVERIFIED'} · runtime DLL: {scan?.skseRuntime||'UNVERIFIED'}</p><p>Optional SkyrimSELauncher.exe: {scan?.nativeLauncherAvailable?'Detected':'Not detected — SKSE launch path used'}</p><p>Server connectivity: NOT TESTED</p><p>Installation scans are read-only. Applying a reviewed plan requires confirmation.</p>{scan?.errors.map(e=><p className="failure" key={e}>{e}</p>)}<div className="events">{data?.events.map((event,i)=><p key={i}>{event}</p>)}</div></section>}
- <footer><span>{busy?'Operation in progress…':'READY'}</span><span>Game launch ≠ verified multiplayer connection</span></footer></main></div>;
+
+declare global {
+  interface Window {
+    launcher: LauncherApi;
+  }
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+
+const ACTIVE_RUNTIME_PHASES = new Set([
+  'checking',
+  'authentication',
+  'downloading',
+  'staging',
+  'applying',
+  'restoring',
+]);
+
+function App() {
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [tab, setTab] = useState<'Dashboard' | 'Installation' | 'Updates' | 'Diagnostics'>('Dashboard');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [bgIndex, setBgIndex] = useState<number>(() => pickRandomBackgroundIndex());
+
+  const act = async (fn: () => Promise<Dashboard>) => {
+    setBusy(true);
+    setError('');
+    try {
+      setData(await fn());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Operation failed');
+      try {
+        setData(await window.launcher.status());
+      } catch {
+        /* preserve the displayed error if the bridge itself is unavailable */
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void act(() => window.launcher.scan());
+  }, []);
+  useEffect(() => window.launcher.onProductionDownloads(productionDownloads => setData(prev => (prev ? {...prev, productionDownloads} : prev))), []);
+  useEffect(() => window.launcher.onUpdate(launcherUpdate => setData(prev => (prev ? {...prev, launcherUpdate} : prev))), []);
+  useEffect(() => window.launcher.onModpack(modpack => setData(prev => (prev ? {...prev, modpack} : prev))), []);
+  useEffect(() => window.launcher.onInstaller(installer => setData(prev => (prev ? {...prev, installer} : prev))), []);
+  useEffect(() => window.launcher.onDistribution(distribution => setData(prev => (prev ? {...prev, distribution} : prev))), []);
+  useEffect(() => window.launcher.onManagement(management => setData(prev => (prev ? {...prev, management} : prev))), []);
+  useEffect(() => window.launcher.onManagementFixture(managementFixture => setData(prev => (prev ? {...prev, managementFixture} : prev))), []);
+  useEffect(() => window.launcher.onGraphicsPack(graphicsPack => setData(prev => (prev ? {...prev, graphicsPack} : prev))), []);
+  useEffect(() => window.launcher.onRuntimePreparation(runtimePreparation => setData(prev => (prev ? {...prev, runtimePreparation} : prev))), []);
+
+  const bg = LAUNCHER_BACKGROUNDS[bgIndex] ?? LAUNCHER_BACKGROUNDS[0]!;
+  const scan = data?.scan;
+  const runtimeState = data?.runtimePreparation;
+  const graphicsState = data?.graphicsPack;
+  const downloadsState = data?.productionDownloads;
+  const updateState = data?.launcherUpdate;
+  const clientFiles = scan?.files.filter(file => file.component === 'client' || file.component === 'configuration') ?? [];
+  const clientMatch = clientFiles.length > 0 && clientFiles.every(file => file.status === 'LOCAL BASELINE MATCH');
+  const refresh = () => act(() => window.launcher.scan());
+  const cancelActive = () => {
+    void window.launcher.cancelRuntime().catch(e => setError(e instanceof Error ? e.message : 'Cancel failed'));
+  };
+
+  const runtimeActive = ACTIVE_RUNTIME_PHASES.has(runtimeState?.phase ?? '');
+  const graphicsActive = ['checking', 'downloading', 'extracting'].includes(graphicsState?.phase ?? '');
+  const downloadsActive = downloadsState && !['idle', 'complete', 'error', 'cancelled'].includes(downloadsState.phase);
+  const updateAvailable = updateState?.state === 'available' || updateState?.state === 'downloaded';
+
+  // Compute unified launch dock status + progress percentage
+  let dockStatus = scan?.ready
+    ? 'พร้อมเข้าสู่ Frostveil · กด Play เพื่อตรวจไฟล์อัตโนมัติและเข้าเกมทันที'
+    : 'กด Play เพื่อเตรียมเกม 1.6.1170 และติดตั้งชุดม็อดให้อัตโนมัติ';
+  let progressPercent: number | null = scan?.ready ? 100 : 0;
+  let progressIndeterminate = false;
+  let progressMax = 100;
+  let progressValue = scan?.ready ? 100 : 0;
+
+  if (busy || runtimeActive || graphicsActive || downloadsActive) {
+    if (runtimeActive && runtimeState) {
+      dockStatus = runtimeState.message;
+      if (runtimeState.progress && runtimeState.progress.total > 0) {
+        progressMax = runtimeState.progress.total;
+        progressValue = runtimeState.progress.current;
+        progressPercent = Math.min(100, Math.round((runtimeState.progress.current / runtimeState.progress.total) * 100));
+      } else {
+        progressIndeterminate = true;
+        progressPercent = null;
+      }
+    } else if (graphicsActive && graphicsState) {
+      dockStatus = graphicsState.message;
+      if (graphicsState.totalBytes > 0 && graphicsState.bytes > 0) {
+        progressMax = graphicsState.totalBytes;
+        progressValue = graphicsState.bytes;
+        progressPercent = Math.min(100, Math.round((graphicsState.bytes / graphicsState.totalBytes) * 100));
+      } else {
+        progressIndeterminate = true;
+        progressPercent = null;
+      }
+    } else if (downloadsActive && downloadsState) {
+      dockStatus = downloadsState.message;
+      progressIndeterminate = true;
+      progressPercent = null;
+    } else {
+      dockStatus = runtimeState?.message ?? 'กำลังตรวจสอบความพร้อมก่อนเปิดเกม…';
+      progressIndeterminate = true;
+      progressPercent = null;
+    }
+  }
+
+  return (
+    <div className="launcher-frame">
+      {/* Full-Bleed Atmospheric Skyrim Wallpaper */}
+      <div className="bg-stage" aria-hidden="true">
+        <img
+          key={bg.id}
+          src={bg.src}
+          alt=""
+          className={`bg-image ${tab !== 'Dashboard' ? 'dimmed' : ''}`}
+          style={{objectPosition: bg.position}}
+        />
+        <div className="bg-vignette" />
+      </div>
+
+      {/* Custom Frameless Top Bar */}
+      <header className="topbar">
+        <div className="topbar-left">
+          <span className="brand-crest">ᚠ</span>
+          <div className="brand-wordmark">
+            <strong>FROSTVEIL</strong>
+            <span>Skyrim Multiplayer RP</span>
+          </div>
+        </div>
+
+        <nav className="topbar-nav" aria-label="Launcher navigation">
+          {(['Dashboard', 'Installation', 'Updates', 'Diagnostics'] as const).map(name => (
+            <button
+              key={name}
+              className={tab === name ? 'selected' : ''}
+              onClick={() => setTab(name)}
+            >
+              {name}
+              {name === 'Updates' && updateAvailable && <span className="nav-badge" aria-label="Update available" />}
+            </button>
+          ))}
+        </nav>
+
+        <div className="topbar-right">
+          <span className="pill">STEAM · SE 1.6.1170</span>
+          <button
+            className="icon-btn"
+            title={`เปลี่ยนภาพพื้นหลัง (${bg.title})`}
+            aria-label="Switch background wallpaper"
+            onClick={() => setBgIndex(i => (i + 1) % LAUNCHER_BACKGROUNDS.length)}
+          >
+            ❖
+          </button>
+          <button
+            className="icon-btn"
+            title="ย่อหน้าต่าง"
+            aria-label="Minimize window"
+            onClick={() => {
+              void window.launcher.minimizeWindow().catch(() => {});
+            }}
+          >
+            ─
+          </button>
+          <button
+            className="icon-btn close"
+            title="ปิด Launcher"
+            aria-label="Close window"
+            onClick={() => {
+              void window.launcher.closeWindow().catch(() => {});
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      </header>
+
+      {/* Steam QR Modal Overlay (appears automatically on any tab if Steam login is needed) */}
+      {runtimeState?.authQr && (
+        <div className="qr-overlay" role="dialog" aria-label="Steam QR sign-in">
+          <div className="qr-modal">
+            <span className="eyebrow">STEAM AUTHENTICATION</span>
+            <h3>สแกน QR ด้วยแอป Steam บนมือถือ</h3>
+            <p className="muted">
+              เพื่อยืนยันสิทธิ์เจ้าของเกม Skyrim SE 1.6.1170.0 (Launcher ไม่เก็บรหัสผ่านหรือเซสชัน Steam ของคุณ)
+            </p>
+            <pre className="qr-code" aria-label="Steam QR code">
+              {runtimeState.authQr}
+            </pre>
+            <div className="actions" style={{justifyContent: 'center'}}>
+              <button className="secondary" onClick={cancelActive}>
+                ยกเลิก
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== HOME / DASHBOARD ==================== */}
+      {tab === 'Dashboard' && (
+        <>
+          <main className="home-stage">
+            <div className="home-top">
+              <span className="eyebrow">A WORLD TO CALL YOUR OWN</span>
+              <h1 className="home-title">FROSTVEIL</h1>
+              <p className="home-subtitle">กลับสู่โลก Skyrim กับตัวละครและเรื่องราวของคุณ</p>
+              {error && (
+                <div className="error" role="alert">
+                  {error}
+                </div>
+              )}
+            </div>
+
+            <div className="home-cards">
+              <section className="glass-card">
+                <div className="glass-card-head">
+                  <h3>Installation Readiness</h3>
+                  <button className="ghost-link" disabled={busy} onClick={refresh}>
+                    Re-scan
+                  </button>
+                </div>
+                <p className={scan?.ready ? 'ok' : 'muted'}>
+                  {scan?.ready
+                    ? 'READY — local compatibility baseline matches'
+                    : 'NOT READY — scan or select your existing installation'}
+                </p>
+                <div className="chip-row">
+                  <span className={`chip ${scan?.runtime === '1.6.1170.0' ? 'ready' : ''}`}>
+                    Runtime {scan?.runtime || 'Not scanned'}
+                  </span>
+                  <span className={`chip ${scan?.skseRuntime === '0.2.2.6' ? 'ready' : ''}`}>
+                    SKSE {scan?.skseRuntime === '0.2.2.6' ? '2.2.6' : scan?.skseRuntime || '—'}
+                  </span>
+                  <span className={`chip ${clientMatch ? 'ready' : ''}`}>
+                    {clientMatch ? 'Client Match' : 'Client Check'}
+                  </span>
+                </div>
+                {scan?.errors.slice(0, 2).map(e => (
+                  <p className="failure" key={e} style={{fontSize: '11px', marginTop: '6px'}}>
+                    {e}
+                  </p>
+                ))}
+              </section>
+
+              <section className="glass-card">
+                <div className="glass-card-head">
+                  <h3>World &amp; Server Pack</h3>
+                  {updateAvailable && (
+                    <button className="ghost-link" onClick={() => setTab('Updates')}>
+                      อัปเดต v{updateState?.availableVersion}
+                    </button>
+                  )}
+                </div>
+                <p className={graphicsState?.installed ? 'ok' : 'muted'}>
+                  {graphicsState?.installed
+                    ? `✓ World & Anti-Cheat Pack v${graphicsState.version ?? '1.0.6'} verified`
+                    : 'ตรวจและติดตั้งชุดโลก + ไฟล์ SkyMP อัตโนมัติเมื่อกด Play'}
+                </p>
+                <p className={downloadsState?.installed ? 'ok' : 'muted'}>
+                  {downloadsState?.installed
+                    ? '✓ Signed server pack verified'
+                    : 'รองรับการปรับเวอร์ชัน Steam 1.6.1170 และคืนค่าเกมเดิม'}
+                </p>
+              </section>
+            </div>
+          </main>
+
+          {/* Bottom AAA Launch Dock */}
+          <section className="launch-dock" aria-label="Game launch controls">
+            <div className="dock-progress-wrap">
+              <div className="dock-status-row">
+                <p className="dock-status-text" role="status">
+                  {dockStatus}
+                </p>
+                <div className="dock-status-meta">
+                  {progressPercent !== null && <span>{progressPercent}%</span>}
+                  {busy && (
+                    <button className="ghost-link" onClick={cancelActive}>
+                      ยกเลิก
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="progress-track">
+                <div
+                  className={`progress-fill ${progressIndeterminate ? 'indeterminate' : ''}`}
+                  style={progressIndeterminate ? undefined : {width: `${progressPercent ?? 0}%`}}
+                />
+                <progress
+                  className="sr-progress"
+                  aria-label="Play verification progress"
+                  max={progressMax}
+                  value={progressIndeterminate ? undefined : progressValue}
+                />
+              </div>
+              <div className="dock-footnote">
+                <span>{busy ? 'OPERATION IN PROGRESS' : scan?.ready ? 'ALL SYSTEMS READY' : 'AUTO-PREPARE ON PLAY'}</span>
+                <span>{bg.title} · Game launch ≠ verified multiplayer connection</span>
+              </div>
+            </div>
+
+            <div className="dock-cta">
+              <button
+                className="play-cta"
+                disabled={busy || !data?.settings.directory}
+                onClick={() => act(() => window.launcher.play())}
+              >
+                {busy ? 'WORKING…' : 'PLAY SKYRIM RP'}
+                <span aria-hidden="true">↗</span>
+              </button>
+              <span className="dock-version">Launcher v{data?.version ?? '0.1.33'} · Signed Distribution</span>
+            </div>
+          </section>
+        </>
+      )}
+
+      {/* ==================== INSTALLATION TAB ==================== */}
+      {tab === 'Installation' && (
+        <main className="subview-scroll">
+          <div className="subview-inner">
+            <div className="subview-header">
+              <div>
+                <span className="eyebrow">INSTALLATION · MAINTENANCE · STORAGE</span>
+                <h1>Installation</h1>
+              </div>
+            </div>
+            {error && (
+              <div className="error" role="alert">
+                {error}
+              </div>
+            )}
+
+            <section className="panel">
+              <span className="eyebrow">EXISTING GAME INSTALLATION</span>
+              <h3>Skyrim Special Edition</h3>
+              <p className="path">{data?.settings.directory || 'No installation selected'}</p>
+              <div className="actions">
+                <button className="primary" disabled={busy} onClick={() => act(() => window.launcher.chooseDirectory())}>
+                  Select folder
+                </button>
+                <button className="secondary" disabled={busy} onClick={refresh}>
+                  Re-scan installation
+                </button>
+              </div>
+            </section>
+
+            <RuntimePanel
+              state={runtimeState}
+              busy={busy}
+              onInspect={() => act(() => window.launcher.inspectRuntime())}
+              onVerify={() => act(() => window.launcher.verifyRuntime())}
+              onPrepare={() => act(() => window.launcher.prepareRuntime())}
+              onRestore={() => act(() => window.launcher.restoreRuntime())}
+              onCancel={cancelActive}
+            />
+
+            <StoragePanel
+              state={data?.storage}
+              busy={busy}
+              onInspect={() => act(() => window.launcher.inspectStorage())}
+              onClean={categories => act(() => window.launcher.cleanStorage(categories))}
+            />
+
+            <section className="panel">
+              <h3>Baseline backup</h3>
+              <p>สำรองเฉพาะไฟล์ client/config ที่กำหนด ไม่รวมตัวเกมหรือ saves</p>
+              <button
+                className="secondary"
+                disabled={busy || !data?.settings.directory}
+                onClick={() => act(() => window.launcher.backup())}
+              >
+                Create Baseline Backup
+              </button>
+              {data?.backup && (
+                <>
+                  <p className="ok">
+                    VERIFIED · {data.backup.files} files · {data.backup.bytes.toLocaleString()} bytes
+                  </p>
+                  <p className="path">{data.backup.directory}</p>
+                  {data.backup.skipped.map(p => (
+                    <p key={p}>Not backed up: {p}</p>
+                  ))}
+                </>
+              )}
+            </section>
+
+            <section className="panel">
+              <h3>Component evidence</h3>
+              <div className="file-list">
+                {scan?.files.map(file => (
+                  <div key={file.path}>
+                    <span>{file.path}</span>
+                    <small className={file.status === 'LOCAL BASELINE MATCH' ? 'ok' : 'failure'}>{file.status}</small>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        </main>
+      )}
+
+      {/* ==================== UPDATES TAB ==================== */}
+      {tab === 'Updates' && (
+        <main className="subview-scroll">
+          <div className="subview-inner">
+            <div className="subview-header">
+              <div>
+                <span className="eyebrow">SIGNED UPDATES · PACK DISTRIBUTION</span>
+                <h1>Updates</h1>
+              </div>
+            </div>
+            {error && (
+              <div className="error" role="alert">
+                {error}
+              </div>
+            )}
+
+            <section className="panel">
+              <h3>Launcher updates</h3>
+              <p>
+                Installed: {data?.version} · Available: {updateState?.availableVersion ?? 'Not detected'}
+                {updateState?.minimumLauncherVersion ? ` · Min launcher: ${updateState.minimumLauncherVersion}` : ''}
+              </p>
+              <p>
+                Publisher trust: {updateState?.publisherTrust ?? 'unconfigured'} · Verification:{' '}
+                {updateState?.verification ?? 'unconfigured'}
+                {updateState?.keyId ? ` · Key: ${updateState.keyId}` : ''}
+              </p>
+              <p className="path">https://github.com/kaktv2016/frostveil-launcher/releases</p>
+              <p className="ok">{updateState?.state ?? 'idle'}</p>
+              <p>{updateState?.message}</p>
+              <label>
+                Active update channel: Stable
+                <select
+                  disabled={busy}
+                  value={data?.settings.channel ?? 'stable'}
+                  onChange={e => act(() => window.launcher.setChannel(e.target.value as 'stable' | 'beta'))}
+                >
+                  <option value="stable">Stable</option>
+                  <option value="beta" disabled>
+                    Beta — disabled in L2
+                  </option>
+                </select>
+              </label>
+              <p className="muted">Beta isolation is not yet verified. Retained beta preferences do not enable beta updates.</p>
+              {updateState?.releaseNotes && <p className="release-notes">{updateState.releaseNotes}</p>}
+              {updateState?.progress && (
+                <div>
+                  <progress aria-label="Download progress" max="100" value={updateState.progress.percent} />
+                  <p>
+                    {updateState.progress.percent.toFixed(1)}% · {updateState.progress.transferred.toLocaleString()} /{' '}
+                    {updateState.progress.total.toLocaleString()} bytes · {updateState.progress.bytesPerSecond.toLocaleString()} bytes/s
+                  </p>
+                </div>
+              )}
+              <div className="actions">
+                {!['downloading', 'installing', 'downloaded', 'deferred'].includes(updateState?.state ?? '') && (
+                  <button className="secondary" disabled={busy} onClick={() => act(() => window.launcher.checkUpdate())}>
+                    {updateState?.state === 'error' ? 'Retry / Check for Updates' : 'Check for Updates'}
+                  </button>
+                )}
+                {updateState?.canDownload && (
+                  <button className="primary" disabled={busy} onClick={() => act(() => window.launcher.downloadUpdate())}>
+                    Download Update
+                  </button>
+                )}
+                {updateState?.canInstall && (
+                  <button className="primary" disabled={busy} onClick={() => act(() => window.launcher.installUpdate())}>
+                    Restart &amp; Update
+                  </button>
+                )}
+                {updateState?.state === 'downloaded' && (
+                  <button className="secondary" disabled={busy} onClick={() => act(() => window.launcher.deferUpdate())}>
+                    Later
+                  </button>
+                )}
+              </div>
+              <p className="muted">
+                Self-install requires an Ed25519-verified release manifest, verified installer hashes, and an installed NSIS build.
+              </p>
+              {updateState?.recoveryFallback && <p className="muted">{updateState.recoveryFallback}</p>}
+            </section>
+
+            <DownloadPanel
+              state={downloadsState}
+              external={data?.externalMod}
+              graphicsPack={graphicsState}
+              busy={busy}
+              onDownload={() => act(() => window.launcher.downloadServerFiles())}
+              onCancel={() => act(() => window.launcher.cancelServerFiles())}
+              onSource={() => act(() => window.launcher.openSkyUISource())}
+              onInspect={() => act(() => window.launcher.inspectSkyUI())}
+              onDownloadGraphics={() => act(() => window.launcher.downloadGraphicsPack())}
+              onCancelGraphics={() => act(() => window.launcher.cancelGraphicsPack())}
+            />
+
+            <ManagementPanel
+              state={data?.management}
+              fixture={data?.managementFixture}
+              busy={busy}
+              onInspect={() => act(() => window.launcher.inspectManagement())}
+              onPrepare={intent => act(() => window.launcher.prepareManagement(intent))}
+              onApply={hash => act(() => window.launcher.applyManagement(hash))}
+              onCancel={() => act(() => window.launcher.cancelManagement())}
+              onRollback={() => act(() => window.launcher.rollbackManagement())}
+              onRecover={() => act(() => window.launcher.recoverManagement())}
+              onFixture={() => act(() => window.launcher.runManagementFixture())}
+            />
+
+            <details className="panel" data-testid="development-tools">
+              <summary>Developer tests</summary>
+              <ModpackPanel
+                state={data?.modpack}
+                busy={busy}
+                onScan={() => void act(() => window.launcher.scanModpack())}
+                onCancel={() => {
+                  void window.launcher.cancelModpackScan().catch(() => setError('Could not cancel scan'));
+                }}
+              />
+              <DistributionPanel
+                onRunLevelB={() => void act(() => window.launcher.runLevelBSandbox())}
+                state={data?.distribution}
+                busy={busy}
+                onCheck={() => void act(() => window.launcher.checkDistribution())}
+                onRun={() => void act(() => window.launcher.runDistributionSandbox())}
+                onCancel={() => {
+                  void window.launcher.cancelDistribution().catch(() => setError('Could not cancel distribution'));
+                }}
+                onRollback={() => void act(() => window.launcher.rollbackDistribution())}
+                onRecover={() => void act(() => window.launcher.recoverDistribution())}
+              />
+              <InstallerPanel
+                state={data?.installer}
+                busy={busy}
+                onRun={() => void act(() => window.launcher.runInstallerSandbox())}
+                onCancel={() => {
+                  void window.launcher.cancelInstallerSandbox().catch(() => setError('Could not cancel sandbox'));
+                }}
+              />
+            </details>
+          </div>
+        </main>
+      )}
+
+      {/* ==================== DIAGNOSTICS TAB ==================== */}
+      {tab === 'Diagnostics' && (
+        <main className="subview-scroll">
+          <div className="subview-inner">
+            <div className="subview-header">
+              <div>
+                <span className="eyebrow">LOCAL VERIFICATION EVIDENCE</span>
+                <h1>Diagnostics</h1>
+              </div>
+            </div>
+            <section className="panel">
+              <h3>Local diagnostics</h3>
+              <p>Last scan: {scan?.scannedAt ?? 'Not scanned'}</p>
+              <p className="path">{scan?.directory}</p>
+              <p>
+                SKSE loader: {scan?.skseLoader || 'UNVERIFIED'} · runtime DLL: {scan?.skseRuntime || 'UNVERIFIED'}
+              </p>
+              <p>
+                Optional SkyrimSELauncher.exe: {scan?.nativeLauncherAvailable ? 'Detected' : 'Not detected — SKSE launch path used'}
+              </p>
+              <p>Server connectivity: NOT TESTED</p>
+              <p>Installation scans are read-only. Applying a reviewed plan requires confirmation.</p>
+              {scan?.errors.map(e => (
+                <p className="failure" key={e}>
+                  {e}
+                </p>
+              ))}
+              <div className="events">
+                {data?.events.map((event, i) => (
+                  <p key={i}>{event}</p>
+                ))}
+              </div>
+            </section>
+          </div>
+        </main>
+      )}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(<App />);

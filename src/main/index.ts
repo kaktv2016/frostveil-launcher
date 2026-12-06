@@ -9,7 +9,7 @@ import {GraphicsPackService} from './management/graphics-pack';
 import {ManagementService} from './management/service';import {runManagementFixtureDemo} from './management/demo';
 import {readTestProfile} from './distribution/level-b';
 import {DistributionService} from './distribution/service';
-import {app,BrowserWindow,ipcMain,dialog,protocol,net,shell} from 'electron';
+import {app,BrowserWindow,ipcMain,dialog,protocol,net,shell,Menu} from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -118,7 +118,9 @@ async function start(){
  }
  state.modpack=modpack.snapshot();
  state.launcherUpdate=updater.snapshot();
- const window=new BrowserWindow({width:1180,height:780,minWidth:960,minHeight:680,show:true,backgroundColor:'#101310',title:'Frostveil Launcher',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
+ Menu.setApplicationMenu(null);
+ const window=new BrowserWindow({width:1180,height:720,minWidth:980,minHeight:640,show:true,frame:false,autoHideMenuBar:true,backgroundColor:'#090c12',title:'Frostveil Launcher',webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true}});
+ window.setMenuBarVisibility(false);
  const unsubscribeRuntime=runtimePreparation.subscribe(snapshot=>{state.runtimePreparation=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:runtime-preparation-state',snapshot);});
  const unsubscribeDownloads=downloads.subscribe(snapshot=>{state.productionDownloads=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:production-downloads-state',snapshot);});
  const unsubscribeGraphicsPack=graphicsPack.subscribe(snapshot=>{state.graphicsPack=snapshot;if(!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send('launcher:graphics-pack-state',snapshot);});
@@ -133,11 +135,11 @@ async function start(){
  window.webContents.session.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false));
  window.webContents.session.setPermissionCheckHandler(()=>false);
  window.webContents.on('will-attach-webview',event=>event.preventDefault());
- const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','inspect-storage','clean-storage','play']);
+ const mainPlayActions=new Set(['status','scan','inspect-runtime','verify-runtime','prepare-runtime','restore-runtime','cancel-runtime','inspect-storage','clean-storage','minimize-window','close-window','play']);
  const handler=(name:string,fn:(arg:unknown)=>Promise<void>)=>ipcMain.handle('launcher:'+name,async(event,arg)=>{
   if(event.sender!==window.webContents||!authorize(event.senderFrame?.url??'',event.senderFrame===window.webContents.mainFrame))throw Error('Unauthorized IPC sender');
   if(mainPlay&&!mainPlayActions.has(name))throw Error('ใช้ปุ่มตรวจ เตรียมเกม Play หรือคืนค่าในโหมดเซิร์ฟเวอร์หลัก');
-  if(name==='status'||name==='cancel-runtime'||name==='cancel-server-files'||name==='cancel-graphics-pack'||name==='cancel-management'||name==='cancel-distribution'||name==='cancel-modpack'||name==='cancel-installer-sandbox'){await fn(arg);return structuredClone(state);}
+  if(name==='status'||name==='minimize-window'||name==='close-window'||name==='cancel-runtime'||name==='cancel-server-files'||name==='cancel-graphics-pack'||name==='cancel-management'||name==='cancel-distribution'||name==='cancel-modpack'||name==='cancel-installer-sandbox'){await fn(arg);return structuredClone(state);}
   if(busy)throw Error('Another operation is in progress');busy=true;
   try{await fn(arg);return structuredClone(state);}catch(error){const message=error instanceof Error?error.message:'Operation failed';await log(message);throw Error(message);}finally{busy=false;}
  });
@@ -150,6 +152,8 @@ async function start(){
  handler('cancel-runtime',async arg=>{noArgument(arg);runtimePreparation.cancel();graphicsPreparation?.abort(Error('Runtime preparation cancelled'));graphicsPack.cancel();downloads.cancel();});
  handler('inspect-storage',async arg=>{noArgument(arg);state.storage=await inspectStorage(storage,state.storage?.lastCleanup);});
  handler('clean-storage',async arg=>{if(smoke)throw Error('Storage cleanup is disabled in fixture smoke');state.storage=await cleanStorageCache(storage,fixture?async()=>false:gameRunning,arg);const cleanup=state.storage.lastCleanup;await log(`Cleaned launcher cache: freed ${((cleanup?.freedBytes??0)/1024/1024).toFixed(1)} MiB (${cleanup?.removedFiles??0} files); Restore backups preserved`);});
+ handler('minimize-window',async arg=>{noArgument(arg);if(!window.isDestroyed())window.minimize();});
+ handler('close-window',async arg=>{noArgument(arg);if(!window.isDestroyed())window.close();});
  handler('download-server-files',async arg=>{noArgument(arg);if(smoke)throw Error('Production download is disabled in fixture smoke');if(!settings.directory)throw Error('Select a game folder first');const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');await downloads.installAndActivate(settings.directory,orderDirectory);await scan();await log('Server files and SkyUI installed and activated in plugins.txt');});
  handler('cancel-server-files',async arg=>{noArgument(arg);downloads.cancel();});
  handler('download-graphics-pack',async arg=>{noArgument(arg);if(smoke)throw Error('Graphics download is disabled in fixture smoke');if(!settings.directory)throw Error('Select a game folder first');const orderDirectory=fixture?path.join(fixture,'order'):path.join(process.env.LOCALAPPDATA??'','Skyrim Special Edition');await prepareGraphics(orderDirectory,true);await scan();await log('Graphics pack and original-source assets verified');});
