@@ -216,9 +216,9 @@ export class RuntimeTransaction {
    await this.guard();if(!same(await this.image(change.path,true),expected))throw Error('Runtime preimage conflict: '+change.path);await fs.rename(temp,file);
   }finally{await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
  }
- private async planned(mainPlay=false){
+ private async planned(){
   if(!this.policy)throw Error('Signed runtime policy required for preparation');assertRuntimeCohort(this.policy,this.grant.targetClass==='managed-fixture');
-  const verifiedCrashLogger=mainPlay&&this.policy.managedFiles.some(file=>file.path==='Data/SKSE/Plugins/CrashLogger.dll'&&
+  const verifiedCrashLogger=this.policy.managedFiles.some(file=>file.path==='Data/SKSE/Plugins/CrashLogger.dll'&&
    file.size===3209728&&file.sha256==='c5ef54156f4eff3d94769dd839ca465ad5c302293d397fd452fb805f1b328122');
   await this.loadDiskCache();
   const isolation=await planCreationIsolation(this.grant,this.policy.creations,[...this.policy.files.map(f=>f.path),...this.policy.managedFiles.map(f=>f.path)],this.options.iniDirectories,verifiedCrashLogger);
@@ -344,7 +344,7 @@ export class RuntimeTransaction {
   });
   // Authenticated before-images remain usable for offline restore after the signed policy expires.
   if(!policy)return{legacyLoadorder,verifiedPo3TweaksRewrite,verifiedEngineFixesSnct,completed,totalSteps};
-  if((await this.planned(parked)).files.length)throw Error('Main Play requires unchanged official runtime and Creation configuration');
+  if((await this.planned()).files.length)throw Error('Main Play requires unchanged official runtime and Creation configuration');
   completed+=policy.files.length;
   this.emitProgress(completed,totalSteps);
   for(const [relative,base64] of [['@config/plugins.txt',policy.configuration.pluginsBase64],['@config/loadorder.txt',policy.configuration.loadorderBase64]] as const){
@@ -354,6 +354,13 @@ export class RuntimeTransaction {
    if(!same(current,expected))throw Error('Main Play requires the current plugin configuration: '+relative);
   }
   return{legacyLoadorder,verifiedPo3TweaksRewrite,verifiedEngineFixesSnct,completed,totalSteps};
+ }
+ private async matchesNormalRuntimeOutput(relative:string,expected:Image|null,current:Image|null){
+  if(same(current,expected))return true;
+  if(isPo3TweaksRewrite(relative,expected,current))return true;
+  if(relative===engineFixesSnct&&same(expected,emptyFileImage)&&await this.isVerifiedEngineFixesSnct(current))return true;
+  if(relative==='@config/plugins.txt'&&same(expected,mainPlayPluginsOriginal)&&same(current,mainPlayPluginsRewritten))return true;
+  return false;
  }
  private async isVerifiedEngineFixesSnct(current:Image|null){
   if(!current||current.size<=0||current.size>65536)return false;
@@ -499,7 +506,7 @@ export class RuntimeTransaction {
    if(previous&&!['active','restored'].includes(previous.state))throw Error('Runtime recovery required before Play');
    const steamChanged=previous?.state==='active'&&previous.steamStamp!==undefined&&this.options.steamStamp!==undefined&&previous.steamStamp!==this.options.steamStamp;
    const steamOwned=(f:Change)=>f.kind!=='modpack'&&(this.policy!.files.some(n=>n.path===f.path)||f.path==='Skyrim.ccc'||f.path==='SkyrimReservedAddOnIndexes.txt'||f.after===null&&/^Data\/cc[A-Za-z0-9_-]+(?: - [A-Za-z0-9 _-]+)?\.(?:esm|esp|esl|bsa)$/i.test(f.path));
-   if(previous?.state==='active')for(const f of previous.files)if(!same(await this.image(f.path),f.after)&&!(steamChanged&&steamOwned(f)))throw Error('Active runtime profile conflict; restore/review external changes first: '+f.path);
+   if(previous?.state==='active')for(const f of previous.files)if(!await this.matchesNormalRuntimeOutput(f.path,f.after,await this.image(f.path))&&!(steamChanged&&steamOwned(f)))throw Error('Active runtime profile conflict; restore/review external changes first: '+f.path);
    const {files,isolation}=await this.planned();if(!files.length)return;
    const required=files.reduce((n,f)=>n+(f.before?.size??0)+(f.after?.size??0),0)+64*1024**2;
    for(const root of new Set([this.grant.installation,this.grant.payloads,this.grant.configDirectory!])){const free=this.options.freeBytes?await this.options.freeBytes(root):Number((await fs.statfs(root)).bavail)*Number((await fs.statfs(root)).bsize);if(free<required)throw Error('Insufficient disk space for staged runtime and rollback');}
@@ -535,7 +542,7 @@ export class RuntimeTransaction {
   const updates:Change[]=[],actual=new Map<string,Image|null>();
   const configs=[{path:'@config/plugins.txt',bytes:Buffer.from(this.policy.configuration.pluginsBase64,'base64')},{path:'@config/loadorder.txt',bytes:Buffer.from(this.policy.configuration.loadorderBase64,'base64')}];
   const expected=[...this.policy.managedFiles,...configs.map(f=>({path:f.path,size:f.bytes.length,sha256:digest(f.bytes)}))];
-  for(const f of expected){const got=await this.image(f.path),after={size:f.size,sha256:f.sha256};if(same(got,after))continue;
+  for(const f of expected){const got=await this.image(f.path),after={size:f.size,sha256:f.sha256};if(await this.matchesNormalRuntimeOutput(f.path,after,got))continue;
    const old=initial.find(n=>n.path===f.path);actual.set(f.path,got);updates.push({path:f.path,before:old?old.before:got,after,kind:'modpack',intermediate:got});
   }
   const required=updates.reduce((n,f)=>n+(actual.get(f.path)?.size??0),0)+64*1024**2;
@@ -550,19 +557,19 @@ export class RuntimeTransaction {
  }finally{await release();}}
  async completeModpack(){const release=await this.store.lease();try{
   await this.guard();if(!this.policy)throw Error('Signed runtime policy required');const j=await this.current();if(!j||!['modpack','active'].includes(j.state))throw Error('No pending modpack snapshot');
-  for(const f of [...this.policy.files,...this.policy.managedFiles])if(!same(await this.image(f.path),{size:f.size,sha256:f.sha256}))throw Error('Modpack incomplete/integrity failure: '+f.path);
-  for(const f of j.files)if(!same(await this.image(f.path),f.after))throw Error('Modpack incomplete/integrity failure: '+f.path);
+  for(const f of [...this.policy.files,...this.policy.managedFiles])if(!await this.matchesNormalRuntimeOutput(f.path,{size:f.size,sha256:f.sha256},await this.image(f.path)))throw Error('Modpack incomplete/integrity failure: '+f.path);
+  for(const f of j.files)if(!await this.matchesNormalRuntimeOutput(f.path,f.after,await this.image(f.path)))throw Error('Modpack incomplete/integrity failure: '+f.path);
   if(j.state!=='active'){j.state='active';await this.store.write(journal,j);}
  }finally{await release();}}
  private async finish(j:Journal,restore:boolean,signal?:AbortSignal){
   j.state=restore?'restoring':'applying';await this.store.write(journal,j);
-  for(const f of restore?[...j.files].reverse():j.files){signal?.throwIfAborted();await this.guard();let expected=restore?f.after:f.before;const want=restore?f.before:f.after,got=await this.image(f.path);if(same(got,want))continue;if(restore&&f.intermediate!==undefined&&same(got,f.intermediate))expected=f.intermediate;if(!same(got,expected))throw Error('Runtime recovery conflict: '+f.path);await this.replace(f,want,expected,restore?'runtime-backups':'runtime-staging');await this.options.checkpoint?.('file-applied');}
+  for(const f of restore?[...j.files].reverse():j.files){signal?.throwIfAborted();await this.guard();let expected=restore?f.after:f.before;const want=restore?f.before:f.after,got=await this.image(f.path);if(same(got,want))continue;if(restore&&f.intermediate!==undefined&&same(got,f.intermediate))expected=f.intermediate;if(restore&&!same(got,expected)&&await this.matchesNormalRuntimeOutput(f.path,f.after,got))expected=got;if(!same(got,expected))throw Error('Runtime recovery conflict: '+f.path);await this.replace(f,want,expected,restore?'runtime-backups':'runtime-staging');await this.options.checkpoint?.('file-applied');}
   j.state=restore?'restored':'active';await this.store.write(journal,j);
  }
  async recover(){const release=await this.store.lease(true);try{await this.guard();const j=await this.current();if(j&&!['active','restored','modpack'].includes(j.state))await this.finish(j,j.state==='restoring');}finally{await release();}}
  async restore(){const release=await this.store.lease(true);try{await this.guard();const j=await this.current();if(!j||j.state==='restored')return;if(!['active','restoring','modpack'].includes(j.state))throw Error('Recover interrupted preparation before restore');
   // Preflight all files before restoring even the first one.
-  for(const f of j.files){const got=await this.image(f.path);if(!same(got,f.after)&&!(['restoring','modpack'].includes(j.state)&&(same(got,f.before)||f.intermediate!==undefined&&same(got,f.intermediate))))throw Error('Runtime restore conflict: '+f.path);}
+  for(const f of j.files){const got=await this.image(f.path);if(!await this.matchesNormalRuntimeOutput(f.path,f.after,got)&&!(['restoring','modpack'].includes(j.state)&&(same(got,f.before)||f.intermediate!==undefined&&same(got,f.intermediate))))throw Error('Runtime restore conflict: '+f.path);}
   await this.finish(j,true);
  }finally{await release();}}
 }
