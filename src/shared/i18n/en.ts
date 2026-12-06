@@ -106,6 +106,17 @@ export const en: Record<I18nKey, string> = {
   'update.retryBtn': 'Retry',
   'update.detailsBtn': 'Details',
   'update.throttled': 'Checked recently — you are already on the latest known version',
+  'update.msg.downgradeBlocked': 'Installed version is newer than the latest published release (downgrade blocked for safety)',
+  'update.msg.networkUnavailable': 'Network unavailable; launcher remains usable',
+  'update.msg.rateLimit': 'GitHub rate limit reached; retry later',
+  'update.msg.noRelease': 'No public launcher release is available',
+  'update.msg.unsignedMetadata': 'Unsigned update metadata rejected; signed Ed25519 manifest required',
+  'update.msg.signatureFailed': 'Update integrity/signature verification failed',
+  'update.msg.publisherUntrusted': 'Update publisher key rejected or untrusted',
+  'update.msg.minimumVersion': 'Current launcher is older than minimum supported version; manual reinstall required',
+  'update.msg.genericFailed': 'Update check or download failed; retry after a short wait',
+  'update.msg.upToDate': 'Already on the latest stable release',
+  'update.msg.checking': 'Checking stable public GitHub releases…',
 
   // Pre-download
   'predownload.title': 'Pre-Download Patch v{version}',

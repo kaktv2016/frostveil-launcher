@@ -20,3 +20,26 @@ export function t(lang: Language, key: I18nKey | string, params?: Record<string,
 export function getDictionaryKeys(lang: Language): string[] {
   return Object.keys(DICTS[lang] ?? th).sort();
 }
+
+const UPDATE_MESSAGE_MAP: ReadonlyArray<[RegExp, I18nKey]> = [
+  [/version downgrade blocked/i, 'update.msg.downgradeBlocked'],
+  [/network unavailable/i, 'update.msg.networkUnavailable'],
+  [/rate limit/i, 'update.msg.rateLimit'],
+  [/no public launcher release/i, 'update.msg.noRelease'],
+  [/unsigned update metadata/i, 'update.msg.unsignedMetadata'],
+  [/integrity\/signature verification failed/i, 'update.msg.signatureFailed'],
+  [/publisher key rejected/i, 'update.msg.publisherUntrusted'],
+  [/older than minimum supported version/i, 'update.msg.minimumVersion'],
+  [/checked recently/i, 'update.throttled'],
+  [/no newer compatible stable release/i, 'update.msg.upToDate'],
+  [/checking stable public github releases/i, 'update.msg.checking'],
+  [/update failed; retry/i, 'update.msg.genericFailed'],
+];
+
+export function localizeUpdateMessage(lang: Language, raw?: string): string {
+  if (!raw) return '';
+  for (const [pattern, key] of UPDATE_MESSAGE_MAP) {
+    if (pattern.test(raw)) return t(lang, key);
+  }
+  return raw;
+}

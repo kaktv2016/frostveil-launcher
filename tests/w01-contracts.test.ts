@@ -10,7 +10,7 @@ import {
   redactSensitiveText,
   stripElectronIpcPrefix,
 } from '../src/shared/errors';
-import {getDictionaryKeys, t} from '../src/shared/i18n';
+import {getDictionaryKeys, localizeUpdateMessage, t} from '../src/shared/i18n';
 import {validatePreferencePatch, validateSettings} from '../src/main/authorization';
 import {durableWriteJson, loadSettingsWithMigration} from '../src/main/settings';
 
@@ -22,6 +22,8 @@ test('i18n dictionaries have 100% key parity between Thai and English', () => {
   assert.equal(t('th', 'play.runningManaged'), 'กำลังเล่นอยู่');
   assert.equal(t('en', 'play.runningManaged'), 'GAME RUNNING');
   assert.equal(t('th', 'topbar.serverOnline', {players: 4, maxPlayers: 50}), 'ออนไลน์ · 4/50');
+  assert.match(localizeUpdateMessage('th', 'Update rejected: version downgrade blocked'), /บล็อกการลดเวอร์ชัน/);
+  assert.match(localizeUpdateMessage('en', 'Update rejected: version downgrade blocked'), /downgrade blocked/i);
 });
 
 test('error model strips raw Electron IPC prefix, classifies known errors, and preserves security severity', () => {

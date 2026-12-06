@@ -104,6 +104,17 @@ export const th = {
   'update.retryBtn': 'ลองใหม่',
   'update.detailsBtn': 'รายละเอียด',
   'update.throttled': 'เพิ่งตรวจสอบอัปเดตไปแล้วไม่นานนี้ (เป็นเวอร์ชันล่าสุด)',
+  'update.msg.downgradeBlocked': 'เวอร์ชันที่ติดตั้งใหม่กว่ารุ่นล่าสุดบนเซิร์ฟเวอร์ (ระบบบล็อกการลดเวอร์ชันเพื่อความปลอดภัย)',
+  'update.msg.networkUnavailable': 'ไม่สามารถเชื่อมต่อเครือข่ายได้ในขณะนี้ แต่ยังคงใช้งาน Launcher ได้ตามปกติ',
+  'update.msg.rateLimit': 'เกินขีดจำกัดคำขอของ GitHub ชั่วคราว กรุณาลองใหม่อีกครั้งภายหลัง',
+  'update.msg.noRelease': 'ยังไม่มีรุ่นอัปเดตสาธารณะบนเซิร์ฟเวอร์',
+  'update.msg.unsignedMetadata': 'ปฏิเสธข้อมูลอัปเดตที่ไม่ได้ลงลายเซ็น Ed25519',
+  'update.msg.signatureFailed': 'การตรวจสอบลายเซ็นหรือความสมบูรณ์ของไฟล์อัปเดตไม่ผ่าน',
+  'update.msg.publisherUntrusted': 'คีย์ผู้เผยแพร่อัปเดตไม่ผ่านการรับรองหรือหมดอายุ',
+  'update.msg.minimumVersion': 'Launcher รุ่นปัจจุบันเก่าเกินไป กรุณาดาวน์โหลดตัวติดตั้งใหม่ด้วยตนเอง',
+  'update.msg.genericFailed': 'ตรวจสอบหรือดาวน์โหลดอัปเดตไม่สำเร็จ กรุณารอสักครู่แล้วลองใหม่',
+  'update.msg.upToDate': 'เป็นเวอร์ชันล่าสุดแล้ว',
+  'update.msg.checking': 'กำลังตรวจสอบอัปเดตล่าสุดจาก GitHub Releases…',
 
   // Pre-download
   'predownload.title': 'ดาวน์โหลดล่วงหน้าสำหรับแพตช์ v{version}',

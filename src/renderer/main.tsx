@@ -7,7 +7,7 @@ import {
   type OperationProgress,
 } from '../shared/lifecycle';
 import {parseIpcError, type LauncherError, type RecoveryActionId} from '../shared/errors';
-import {t} from '../shared/i18n';
+import {localizeUpdateMessage, t} from '../shared/i18n';
 import './style.css';
 import {LAUNCHER_BACKGROUNDS, pickRandomBackgroundIndex} from './backgrounds';
 import frostveilCrest from './assets/frostveil-crest.png';
@@ -71,6 +71,8 @@ function App() {
   const [activeError, setActiveError] = useState<{tab: TabId; error: LauncherError} | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [offlineConfirmOpen, setOfflineConfirmOpen] = useState(false);
+  const [explicitUpdateAction, setExplicitUpdateAction] = useState(false);
+  const [updateErrorDismissed, setUpdateErrorDismissed] = useState(false);
   const [bgIndex, setBgIndex] = useState<number>(() => pickRandomBackgroundIndex());
 
   const lang: Language = data?.settings.language ?? DEFAULT_USER_PREFERENCES.language;
@@ -335,11 +337,13 @@ function App() {
   const runtimeActive = ACTIVE_RUNTIME_PHASES.has(runtimeState?.phase ?? '');
   const graphicsActive = ['checking', 'downloading', 'extracting'].includes(graphicsState?.phase ?? '');
   const downloadsActive = Boolean(downloadsState && !['idle', 'complete', 'error', 'cancelled'].includes(downloadsState.phase));
-  const updateBannerVisible =
+  const updateNavBadge =
     updateState?.state === 'available' ||
     updateState?.state === 'downloading' ||
-    updateState?.state === 'downloaded' ||
-    updateState?.state === 'error';
+    updateState?.state === 'downloaded';
+  const updateBannerVisible =
+    updateNavBadge ||
+    (updateState?.state === 'error' && explicitUpdateAction && !updateErrorDismissed);
 
   let synthesizedProgress: OperationProgress | null = data?.operationProgress ?? null;
   if (!synthesizedProgress) {
@@ -471,7 +475,7 @@ function App() {
               onClick={() => switchTab(name)}
             >
               {navLabel(name)}
-              {name === 'Updates' && updateBannerVisible && <span className="nav-badge" aria-label="Update available" />}
+              {name === 'Updates' && updateNavBadge && <span className="nav-badge" aria-label="Update available" />}
             </button>
           ))}
         </nav>
@@ -599,7 +603,7 @@ function App() {
                       {updateState.state === 'downloaded'
                         ? t(lang, 'update.downloadedDesc')
                         : updateState.state === 'error'
-                          ? updateState.message
+                          ? localizeUpdateMessage(lang, updateState.message)
                           : t(lang, 'update.availableDesc')}
                     </span>
                     {updateState.state === 'downloading' && updateState.progress && (
@@ -617,7 +621,11 @@ function App() {
                         type="button"
                         className="primary"
                         disabled={busy}
-                        onClick={() => act(() => window.launcher.downloadUpdate(), 'Dashboard')}
+                        onClick={() => {
+                          setExplicitUpdateAction(true);
+                          setUpdateErrorDismissed(false);
+                          void act(() => window.launcher.downloadUpdate(), 'Dashboard');
+                        }}
                       >
                         {t(lang, 'update.downloadBtn', {version: updateState.availableVersion ?? ''})}
                       </button>
@@ -627,20 +635,37 @@ function App() {
                         type="button"
                         className="primary"
                         disabled={busy}
-                        onClick={() => act(() => window.launcher.installUpdate(), 'Dashboard')}
+                        onClick={() => {
+                          setExplicitUpdateAction(true);
+                          setUpdateErrorDismissed(false);
+                          void act(() => window.launcher.installUpdate(), 'Dashboard');
+                        }}
                       >
                         {t(lang, 'update.installBtn')}
                       </button>
                     )}
                     {updateState.state === 'error' && (
-                      <button
-                        type="button"
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => act(() => window.launcher.checkUpdate(), 'Dashboard')}
-                      >
-                        {t(lang, 'update.retryBtn')}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => {
+                            setExplicitUpdateAction(true);
+                            setUpdateErrorDismissed(false);
+                            void act(() => window.launcher.checkUpdate(), 'Dashboard');
+                          }}
+                        >
+                          {t(lang, 'update.retryBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-link"
+                          onClick={() => setUpdateErrorDismissed(true)}
+                        >
+                          {t(lang, 'err.dismiss')}
+                        </button>
+                      </>
                     )}
                     <button type="button" className="ghost-link" onClick={() => switchTab('Updates')}>
                       {t(lang, 'update.detailsBtn')}
@@ -957,7 +982,7 @@ function App() {
               </p>
               <p className="path">https://github.com/kaktv2016/frostveil-launcher/releases</p>
               <p className="ok">{updateState?.state ?? 'idle'}</p>
-              <p>{updateState?.message}</p>
+              <p>{localizeUpdateMessage(lang, updateState?.message)}</p>
               {data?.devMode && (
                 <label>
                   Active update channel: Stable
