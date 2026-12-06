@@ -1,30 +1,14 @@
 # Frostveil Launcher
 
-Windows Electron/React/TypeScript launcher, version **0.1.6**. Current production
-release execution and evidence: [release report](FROSTVEIL_PRODUCTION_RELEASE_REPORT.md).
-Real-game installation remains a separate owner-approved operation:
-[installation readiness](FROSTVEIL_REAL_INSTALL_READY.md).
+Windows Electron/React/TypeScript launcher, version **0.2.0** (Development Candidate; provisional target under milestone `launcher-v2-aaa-player-experience`, not a public release).
 
-## Current capabilities
+## Current capabilities (v0.2.0 Development Candidate)
 
-- Steam AppID 489830 discovery, game-folder selection, Skyrim/SKSE resource versions,
-  client-file verification, integration backup and Play through the existing SKSE loader.
-- Independent Ed25519 Launcher update and Modpack publisher identities. Installer
-  asset identity, size, SHA-256/SHA-512 and cached bytes are verified before NSIS
-  execution. Downgrade/mutation and installation while Skyrim/SKSE is running are
-  blocked. `latest.yml` alone cannot authorize an installer.
-- Manifest/runtime/plugin/offline-server verification, anonymous fixed-repository
-  GitHub transfers, ownership-aware plans, journals, backups, rollback and recovery.
-- Real Modpack writes require a fresh Main-owned plan, compatible preflight and
-  explicit native confirmation of its hash. Renderer input cannot select publishers,
-  arbitrary roots or bypass confirmation.
-
-The original production keys are pinned after encrypted offline backup recovery
-verification. Publication and player acceptance are still in progress; use the
-release report for actual published URLs/IDs rather than candidate files. The first
-approved pack contains three first-party metadata/reference files only. Bethesda,
-SKSE and SkyMP files remain external verification requirements, not redistributed
-payloads. Nexus/third-party mod integration is not included.
+- **Smart Game Lifecycle (`FL-001`, `FL-002`, `FL-011`):** Lightweight persistent Windows `SkyrimSE.exe` process monitor (`onGameState`), disabled Play while running, Return to Game focus, confirmed managed-only graceful `WM_CLOSE` (zero force-kill), and evidence-based Crash Suspected recovery card.
+- **Thai-First i18n, Errors & Settings (`FL-003`, `FL-004`, `FL-013`, `FL-019`):** Thai default with English toggle, structured `FV-*` error model stripping raw Electron IPC prefixes, contextual error cards & toasts, versioned atomic `settings.json` migrating cleanly from `v0.1.35`, and WCAG-aligned keyboard/focus/reduced-motion accessibility.
+- **Security, Onboarding & Retail Cleanup (`FL-005`–`FL-008`, `FL-014`, `FL-015`, `FL-020`, `FL-029`):** Hardened `GraphicsPackService` (Ed25519 manifest support, per-volume `fs.statfs` preflight, strict HTTP `200`/`206`/`416`/`5xx` + ETag/prefix resume, `%SystemRoot%\System32\tar.exe` + `AbortSignal`, archive safety checks, `app.getPath('documents')`), offline fallback to valid signed bundled `runtime-1170.json`, crisp SVG `<SteamQrSvg>` modal, multi-library onboarding, retail removal of Steam version Restore (preserving all internal rollback/backups/recovery), and Development-Build-only gating for Developer Panels & dev mutation IPCs.
+- **Unified Downloads, Per-File CAS & Pre-Download (`FL-016`, `FL-018`, `FL-023`, `FL-028`):** Token-bucket bandwidth cap, Pause/Resume with prefix verification, Per-File CAS (`blobs/<sha256>.zst`, signed manifests, rights-cleared publisher CLI `scripts/cas-publish.mjs`, HMAC Tier-2 warm cache, legacy ZIP fallback, safe GC), and isolated Pre-Download staging.
+- **Desktop, Realm, Support & Pre-Public Readiness (`FL-009`, `FL-010`, `FL-012`, `FL-017`, `FL-021`, `FL-022`, `FL-024`–`FL-027`, `FL-030`):** System Tray with Minimize-on-Play & Restore-on-Exit, Resource Saver, clamped window bounds, opt-in notifications/Start-with-Windows/Discord RPC, 5-state Realm Status + read-only reverse-proxy templates, redacted Support Bundle export (`<= 2 MiB`), bounded Community Feed, and operational runbooks under `docs/ops/`.
 
 ## Development and verification
 

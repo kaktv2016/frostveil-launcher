@@ -7,18 +7,34 @@ import {registerRuntimePreparationTarget} from '../installer/managed-target';
 import {MetadataStore} from '../installer/metadata';
 import {verifySteamSelection,assertSteamIdle} from './steam';
 import {authenticateRuntimeCohort,type RuntimeCohort} from './policy';
+import type {PublisherKey} from '../distribution/policy';
 import {RuntimeTransaction,hashWithObservations,type VerificationProgress} from './transaction';
 import {ensureDepotHelper,acquireDepots} from './depot';
 import type {RuntimePreparationState} from '../../shared/runtime-contracts';
 import {mainPlayPreimage,openMainPlay,type MainPlayLocation} from './main-play';
 const policyUrl='https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/runtime/steam-1170.json';
+const TRANSIENT_HTTP_FALLBACK_STATUSES=new Set([404,500,502,503,504]);
+const TRANSIENT_NETWORK_CODES=new Set(['ETIMEDOUT','ECONNREFUSED','ECONNRESET','ENOTFOUND','EAI_AGAIN','EHOSTUNREACH','ENETUNREACH','EPIPE','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET']);
+
+function isTransientPolicyNetworkError(error:unknown,userSignal:AbortSignal):boolean{
+ if(userSignal.aborted)return false;
+ let current:unknown=error;
+ for(let depth=0;depth<4&&current&&typeof current==='object';depth++){
+  const err=current as {name?:unknown;code?:unknown;message?:unknown;cause?:unknown};
+  if(err.name==='AbortError'||err.name==='TimeoutError')return true;
+  if(typeof err.code==='string'&&TRANSIENT_NETWORK_CODES.has(err.code))return true;
+  if(typeof err.message==='string'&&/fetch failed|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|timed?\s*out/i.test(err.message))return true;
+  current=err.cause;
+ }
+ return false;
+}
 
 export class RuntimePreparation {
  private state:RuntimePreparationState={phase:'idle',message:'ตรวจและเตรียม Steam Skyrim 1.6.1170.0 ก่อนเปิดเกม',targetRuntime:'1.6.1170.0',changedFiles:0,downloadBytes:0,backupBytes:0,stagingBytes:0,canRestore:false};
  private listeners=new Set<(state:RuntimePreparationState)=>void>();private operation?:AbortController;
  private prepared?:{game:string;config:string;tx:RuntimeTransaction};
  private lastInstallationId?:string;
- constructor(private storage:string,private bundledPolicy:string,private iniDirectory?:string,private mainPlay?:MainPlayLocation){}
+ constructor(private storage:string,private bundledPolicy:string,private iniDirectory?:string,private mainPlay?:MainPlayLocation,private policyTrust?:{keys?:Readonly<Record<string,PublisherKey>>;fixture?:boolean}){}
  snapshot(){return structuredClone(this.state);}
  subscribe(fn:(s:RuntimePreparationState)=>void){this.listeners.add(fn);return()=>{this.listeners.delete(fn);};}
  scanHasher(){const id=this.lastInstallationId;return id?(file:string,relative:string)=>hashWithObservations(id,relative,file):undefined;}
@@ -42,11 +58,32 @@ export class RuntimePreparation {
  }
  private async loadPolicy(signal:AbortSignal):Promise<Readonly<RuntimeCohort>>{
   // No unsigned local compatibility-profile or renderer-supplied source is used.
-  const response=await fetch(policyUrl,{redirect:'error',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});let bytes:Buffer;
-  if(response.ok&&response.body){const parts:Buffer[]=[];let size=0;for await(const part of response.body){size+=part.length;if(size>4*1024*1024)throw Error('Runtime metadata exceeds bound');parts.push(Buffer.from(part));}bytes=Buffer.concat(parts);}
-  else if(response.status===404){bytes=await fs.readFile(await safeFile(path.dirname(this.bundledPolicy),path.basename(this.bundledPolicy)));}
-  else throw Error('Signed runtime metadata unavailable (HTTP '+response.status+'); game unchanged');
-  return authenticateRuntimeCohort(JSON.parse(bytes.toString('utf8')));
+  signal.throwIfAborted();
+  let bytes:Buffer|undefined;
+  let fallbackToBundled=false;
+  try{
+   const response=await fetch(policyUrl,{redirect:'error',headers:{'Cache-Control':'no-cache'},signal:AbortSignal.any([signal,AbortSignal.timeout(30000)])});
+   if(response.ok&&response.body){
+    const parts:Buffer[]=[];let size=0;
+    for await(const part of response.body){size+=part.length;if(size>4*1024*1024)throw Error('Runtime metadata exceeds bound');parts.push(Buffer.from(part));}
+    bytes=Buffer.concat(parts);
+   }else if(TRANSIENT_HTTP_FALLBACK_STATUSES.has(response.status)){
+    await response.body?.cancel().catch(()=>{});
+    fallbackToBundled=true;
+   }else{
+    await response.body?.cancel().catch(()=>{});
+    throw Error('Signed runtime metadata unavailable (HTTP '+response.status+'); game unchanged');
+   }
+  }catch(error){
+   if(isTransientPolicyNetworkError(error,signal))fallbackToBundled=true;
+   else throw error;
+  }
+  if(fallbackToBundled){
+   bytes=await fs.readFile(await safeFile(path.dirname(this.bundledPolicy),path.basename(this.bundledPolicy)));
+  }
+  if(!bytes)throw Error('Signed runtime metadata unavailable; game unchanged');
+  // Never fall back on signature failure, schema error, expiry, or anti-rollback rejection.
+  return authenticateRuntimeCohort(JSON.parse(bytes.toString('utf8')),this.policyTrust?.keys,{fixture:this.policyTrust?.fixture});
  }
  private async ledger(store:MetadataStore,policy:Readonly<RuntimeCohort>){
   const createdAt=Date.parse(policy.createdAt),sha256=createHash('sha256').update(JSON.stringify(policy)).digest('hex');

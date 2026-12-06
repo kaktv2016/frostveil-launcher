@@ -1,8 +1,95 @@
 import type {DistributionState} from '../shared/distribution-contracts';
-import {contextBridge,ipcRenderer} from 'electron';
-import type {LauncherApi,Dashboard,Channel,LauncherUpdate} from '../shared/contracts';
+import {contextBridge, ipcRenderer} from 'electron';
+import type {LauncherApi, Dashboard, Channel, LauncherUpdate, Settings} from '../shared/contracts';
 import type {InstallerDemoState} from '../shared/installer-contracts';
 import type {ModpackState} from '../shared/modpack-contracts';
-const call=(name:string,arg?:unknown):Promise<Dashboard>=>ipcRenderer.invoke('launcher:'+name,arg);
-const api:LauncherApi={inspectRuntime:()=>call('inspect-runtime'),verifyRuntime:()=>call('verify-runtime'),prepareRuntime:()=>call('prepare-runtime'),restoreRuntime:()=>call('restore-runtime'),cancelRuntime:()=>call('cancel-runtime'),inspectStorage:()=>call('inspect-storage'),cleanStorage:categories=>call('clean-storage',categories),checkServerStatus:()=>call('server-status'),minimizeWindow:()=>call('minimize-window'),closeWindow:()=>call('close-window'),onRuntimePreparation(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:import('../shared/runtime-contracts').RuntimePreparationState)=>listener(state);ipcRenderer.on('launcher:runtime-preparation-state',handler);return()=>{ipcRenderer.removeListener('launcher:runtime-preparation-state',handler);};},onServerStatus(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:import('../shared/server-contracts').ServerLiveStatus)=>listener(state);ipcRenderer.on('launcher:server-status-state',handler);return()=>{ipcRenderer.removeListener('launcher:server-status-state',handler);};},downloadServerFiles:()=>call('download-server-files'),cancelServerFiles:()=>call('cancel-server-files'),downloadGraphicsPack:()=>call('download-graphics-pack'),cancelGraphicsPack:()=>call('cancel-graphics-pack'),onGraphicsPack(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:import('../main/management/graphics-pack').GraphicsPackState)=>listener(state);ipcRenderer.on('launcher:graphics-pack-state',handler);return()=>{ipcRenderer.removeListener('launcher:graphics-pack-state',handler);};},openSkyUISource:()=>call('open-skyui-source'),inspectSkyUI:()=>call('inspect-skyui'),onProductionDownloads(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:import('../shared/management-contracts').ProductionDownloadState)=>listener(state);ipcRenderer.on('launcher:production-downloads-state',handler);return()=>{ipcRenderer.removeListener('launcher:production-downloads-state',handler);};},inspectManagement:()=>call('inspect-management'),prepareManagement:intent=>call('prepare-management',intent),applyManagement:hash=>call('apply-management',hash),cancelManagement:()=>call('cancel-management'),rollbackManagement:()=>call('rollback-management'),recoverManagement:()=>call('recover-management'),runManagementFixture:()=>call('management-fixture'),onManagement(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:import('../shared/management-contracts').ManagementState)=>listener(state);ipcRenderer.on('launcher:management-state',handler);return()=>ipcRenderer.removeListener('launcher:management-state',handler);},onManagementFixture(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:NonNullable<Dashboard['managementFixture']>)=>listener(state);ipcRenderer.on('launcher:management-fixture-state',handler);return()=>ipcRenderer.removeListener('launcher:management-fixture-state',handler);},runLevelBSandbox:()=>call('level-b-sandbox'),checkDistribution:()=>call('check-distribution'),previewDistribution:()=>call('preview-distribution'),runDistributionSandbox:()=>call('distribution-sandbox'),cancelDistribution:()=>call('cancel-distribution'),rollbackDistribution:()=>call('rollback-distribution'),recoverDistribution:()=>call('recover-distribution'),onDistribution(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:DistributionState)=>listener(state);ipcRenderer.on('launcher:distribution-state',handler);return()=>ipcRenderer.removeListener('launcher:distribution-state',handler);},status:()=>call('status'),scan:()=>call('scan'),chooseDirectory:()=>call('choose'),setChannel:(channel:Channel)=>call('channel',channel),backup:()=>call('backup'),play:()=>call('play'),checkUpdate:()=>call('check-update'),downloadUpdate:()=>call('download-update'),installUpdate:()=>call('install-update'),deferUpdate:()=>call('defer-update'),scanModpack:()=>call('scan-modpack'),cancelModpackScan:()=>call('cancel-modpack'),runInstallerSandbox:()=>call('installer-sandbox'),cancelInstallerSandbox:()=>call('cancel-installer-sandbox'),onInstaller(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:InstallerDemoState)=>listener(state);ipcRenderer.on('launcher:installer-state',handler);return()=>ipcRenderer.removeListener('launcher:installer-state',handler);},onModpack(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:ModpackState)=>listener(state);ipcRenderer.on('launcher:modpack-state',handler);return()=>ipcRenderer.removeListener('launcher:modpack-state',handler);},onUpdate(listener){if(typeof listener!=='function')throw Error('Listener required');const handler=(_event:unknown,state:LauncherUpdate)=>listener(state);ipcRenderer.on('launcher:update-state',handler);return()=>{ipcRenderer.removeListener('launcher:update-state',handler);};}};
-contextBridge.exposeInMainWorld('launcher',Object.freeze(api));
+import type {GameLifecycleSnapshot, OperationProgress, PreDownloadState} from '../shared/lifecycle';
+
+const call = <T = Dashboard>(name: string, arg?: unknown): Promise<T> => ipcRenderer.invoke('launcher:' + name, arg);
+
+const subscribe = <T>(channel: string, listener: (state: T) => void): (() => void) => {
+  if (typeof listener !== 'function') throw Error('Listener required');
+  const handler = (_event: unknown, state: T) => listener(state);
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+};
+
+const api: LauncherApi = {
+  inspectRuntime: () => call('inspect-runtime'),
+  verifyRuntime: () => call('verify-runtime'),
+  prepareRuntime: () => call('prepare-runtime'),
+  cancelRuntime: () => call('cancel-runtime'),
+  inspectStorage: () => call('inspect-storage'),
+  cleanStorage: categories => call('clean-storage', categories),
+  checkServerStatus: () => call('server-status'),
+  minimizeWindow: () => call('minimize-window'),
+  maximizeWindow: () => call('maximize-window'),
+  closeWindow: () => call('close-window'),
+  updateSettings: (patch: Partial<Omit<Settings, 'schemaVersion'>>) => call('update-settings', patch),
+  selectDiscoveredLibrary: (libraryPath: string) => call('select-discovered-library', libraryPath),
+  returnToGame: () => call<{ok: boolean; message: string}>('return-to-game'),
+  requestCloseGame: () => call<{ok: boolean; message: string}>('request-close-game'),
+  dismissCrashNotice: () => call('dismiss-crash-notice'),
+  pauseDownload: () => call('pause-download'),
+  resumeDownload: () => call('resume-download'),
+  checkPreDownload: () => call('check-predownload'),
+  startPreDownload: () => call('start-predownload'),
+  cancelPreDownload: () => call('cancel-predownload'),
+  applyPreDownload: () => call('apply-predownload'),
+  copyDiagnosticSummary: () => call<{ok: boolean; summary: string}>('copy-diagnostic-summary'),
+  exportSupportBundle: () => call<{ok: boolean; cancelled?: boolean; path?: string; bytes?: number}>('export-support-bundle'),
+  openGameFolder: () => call<{ok: boolean}>('open-game-folder'),
+  openLogsFolder: () => call<{ok: boolean}>('open-logs-folder'),
+  refreshCommunityFeed: () => call('refresh-community-feed'),
+  openCommunityLink: (url: string) => call<{ok: boolean}>('open-community-link', url),
+  onRuntimePreparation: listener => subscribe('launcher:runtime-preparation-state', listener),
+  onServerStatus: listener => subscribe('launcher:server-status-state', listener),
+  onGameState: listener => subscribe<GameLifecycleSnapshot>('launcher:game-state', listener),
+  onOperationProgress: listener => subscribe<OperationProgress | null>('launcher:operation-progress', listener),
+  onPreDownload: listener => subscribe<PreDownloadState>('launcher:predownload-state', listener),
+  downloadServerFiles: () => call('download-server-files'),
+  cancelServerFiles: () => call('cancel-server-files'),
+  downloadGraphicsPack: () => call('download-graphics-pack'),
+  cancelGraphicsPack: () => call('cancel-graphics-pack'),
+  onGraphicsPack: listener => subscribe('launcher:graphics-pack-state', listener),
+  openSkyUISource: () => call('open-skyui-source'),
+  inspectSkyUI: () => call('inspect-skyui'),
+  onProductionDownloads: listener => subscribe('launcher:production-downloads-state', listener),
+  inspectManagement: () => call('inspect-management'),
+  prepareManagement: intent => call('prepare-management', intent),
+  applyManagement: hash => call('apply-management', hash),
+  cancelManagement: () => call('cancel-management'),
+  rollbackManagement: () => call('rollback-management'),
+  recoverManagement: () => call('recover-management'),
+  runManagementFixture: () => call('management-fixture'),
+  onManagement: listener => subscribe('launcher:management-state', listener),
+  onManagementFixture: listener => subscribe('launcher:management-fixture-state', listener),
+  runLevelBSandbox: () => call('level-b-sandbox'),
+  checkDistribution: () => call('check-distribution'),
+  runDistributionSandbox: () => call('distribution-sandbox'),
+  cancelDistribution: () => call('cancel-distribution'),
+  rollbackDistribution: () => call('rollback-distribution'),
+  recoverDistribution: () => call('recover-distribution'),
+  onDistribution: listener => subscribe<DistributionState>('launcher:distribution-state', listener),
+  status: () => call('status'),
+  scan: () => call('scan'),
+  chooseDirectory: () => call('choose'),
+  setChannel: (channel: Channel) => call('channel', channel),
+  backup: () => call('backup'),
+  play: () => call('play'),
+  checkUpdate: () => call('check-update'),
+  downloadUpdate: () => call('download-update'),
+  installUpdate: () => call('install-update'),
+  deferUpdate: () => call('defer-update'),
+  scanModpack: () => call('scan-modpack'),
+  cancelModpackScan: () => call('cancel-modpack'),
+  runInstallerSandbox: () => call('installer-sandbox'),
+  cancelInstallerSandbox: () => call('cancel-installer-sandbox'),
+  onInstaller: listener => subscribe<InstallerDemoState>('launcher:installer-state', listener),
+  onModpack: listener => subscribe<ModpackState>('launcher:modpack-state', listener),
+  onUpdate: listener => subscribe<LauncherUpdate>('launcher:update-state', listener),
+};
+
+contextBridge.exposeInMainWorld('launcher', Object.freeze(api));

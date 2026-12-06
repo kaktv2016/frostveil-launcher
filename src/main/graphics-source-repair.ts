@@ -41,12 +41,16 @@ function validatePlan(plan:GraphicsSourcePlan){
   if(s.bsa&&(!Number.isSafeInteger(s.bsa.offset)||s.bsa.offset<0||!Number.isSafeInteger(s.bsa.storedSize)||s.bsa.storedSize<1||s.bsa.storedSize>MAX))throw Error('Invalid BSA source range');
  }
 }
-async function extractMember(archive:string,member:string,destination:string,size:number,expected:string){
+const systemTarPath=()=>process.platform==='win32'?path.join(process.env.SystemRoot||'C:\\Windows','System32','tar.exe'):'/usr/bin/tar';
+async function extractMember(archive:string,member:string,destination:string,size:number,expected:string,signal?:AbortSignal){
+ signal?.throwIfAborted();
  relativePath(member);if(!Number.isSafeInteger(size)||size<1||size>2*1024*1024*1024)throw Error('Source member size limit');
- const child=spawn('tar.exe',['-xOf',archive,member],{windowsHide:true,stdio:['ignore','pipe','pipe']});let stderr='';child.stderr.on('data',data=>{stderr=(stderr+String(data)).slice(-2000);});
- const exit=new Promise<void>((resolve,reject)=>{child.on('error',reject);child.on('close',code=>code===0?resolve():reject(Error('Original archive extraction failed: '+stderr)));});
+ const child=spawn(systemTarPath(),['-xOf',archive,member],{windowsHide:true,shell:false,stdio:['ignore','pipe','pipe']});let stderr='';child.stderr.on('data',data=>{stderr=(stderr+String(data)).slice(-2000);});
+ const onAbort=()=>{child.kill();};
+ signal?.addEventListener('abort',onAbort,{once:true});
+ const exit=new Promise<void>((resolve,reject)=>{child.on('error',reject);child.on('close',code=>{if(signal?.aborted)reject(signal.reason??Error('Source member extraction cancelled'));else if(code===0)resolve();else reject(Error('Original archive extraction failed: '+stderr));});});
  let received=0;const limiter=new Transform({transform(chunk,encoding,done){received+=chunk.length;if(received>size)done(Error('Source member exceeds pinned size'));else done(null,chunk);}});
- try{await Promise.all([pipeline(child.stdout,limiter,createWriteStream(destination,{flags:'wx'})),exit]);const actual=await hashFile(destination,size);if(actual.size!==size||actual.sha256!==expected)throw Error('Source member hash mismatch');}catch(error){child.kill();await fs.unlink(destination).catch(()=>{});throw error;}
+ try{await Promise.all([pipeline(child.stdout,limiter,createWriteStream(destination,{flags:'wx'}),{signal}),exit]);signal?.throwIfAborted();const actual=await hashFile(destination,size);if(actual.size!==size||actual.sha256!==expected)throw Error('Source member hash mismatch');}catch(error){child.kill();await fs.unlink(destination).catch(()=>{});throw error;}finally{signal?.removeEventListener('abort',onAbort);}
 }
 
 /** Authenticated plan targets only, from verified local archives or pinned R2 downloads. */
@@ -67,7 +71,7 @@ export async function repairGraphicsSources(game:string,storage:string,running:(
  }
  const active=path.join(base,'active.json');
  const stopped=async()=>{if(await running())throw Error('Skyrim/SKSE is running; close it before graphics repair');};
- const atomic=async(relative:string,data:Buffer,expected:Observation,restoring=false)=>{const target=path.join(game,...relativePath(relative).split('/'));checkExistingAncestors(target);await safeDirectory(path.dirname(target));const tmp=target+'.frostveil-'+randomUUID();try{await fs.writeFile(tmp,data,{flag:'wx'});await stopped();if(!equal(await observe(game,relative),expected))throw Error('Graphics file changed before atomic replacement');checkExistingAncestors(target);if(!restoring)options.signal?.throwIfAborted();await fs.rename(tmp,target);}finally{await fs.unlink(tmp).catch(()=>{});}};
+ const atomic=async(relative:string,data:Buffer,expected:Observation,restoring=false)=>{const target=path.join(game,...relativePath(relative).split('/'));checkExistingAncestors(target);await safeDirectory(path.dirname(target));const tmp=target+'.frostveil-'+randomUUID();try{const fh=await fs.open(tmp,'wx');try{await fh.writeFile(data);await fh.sync();}finally{await fh.close();}await stopped();if(!equal(await observe(game,relative),expected))throw Error('Graphics file changed before atomic replacement');checkExistingAncestors(target);if(!restoring)options.signal?.throwIfAborted();await fs.rename(tmp,target);}finally{await fs.unlink(tmp).catch(()=>{});}};
  const rollback=async(journal:Journal)=>{
   const versions=['1.0.7','1.0.8','1.0.9','1.0.10','1.0.11','1.0.12','1.0.13','1.0.14','1.0.15','1.0.16','1.0.17','1.0.18','1.0.19','1.0.20','1.0.21','1.0.22'];
   const compatible=journal.version===plan.version||(versions.indexOf(journal.version)>=0&&versions.indexOf(plan.version)>=versions.indexOf(journal.version));
@@ -103,7 +107,7 @@ export async function repairGraphicsSources(game:string,storage:string,running:(
    if(s.contentBase64!==undefined)bytes=Buffer.from(s.contentBase64,'base64');
    else{
     let source=await sourceArchive(s);
-    if(s.archiveName){const key=s.archiveName+'\0'+s.member;if(!memberCache.has(key)){const dest=path.join(tx,'member-'+memberCache.size);await extractMember(source,s.member!,dest,s.bsa?s.memberSize!:entry.size,s.bsa?s.memberSha256!:entry.sha256);memberCache.set(key,dest);}source=memberCache.get(key)!;}
+    if(s.archiveName){const key=s.archiveName+'\0'+s.member;if(!memberCache.has(key)){const dest=path.join(tx,'member-'+memberCache.size);await extractMember(source,s.member!,dest,s.bsa?s.memberSize!:entry.size,s.bsa?s.memberSha256!:entry.sha256,options.signal);memberCache.set(key,dest);}source=memberCache.get(key)!;}
     if(s.bsa){const fd=await fs.open(source,'r');try{const raw=Buffer.alloc(s.bsa.storedSize);const {bytesRead}=await fd.read(raw,0,raw.length,s.bsa.offset);if(bytesRead!==raw.length)throw Error('BSA source truncated');bytes=decodeBsaPayload(raw,s.bsa,entry.size);}finally{await fd.close();}}
     else bytes=await fs.readFile(source);
    }

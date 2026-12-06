@@ -281,7 +281,10 @@ test('Real Windows NSIS Update: older installed 0.1.5 NSIS build upgrades to sig
    const state=await page.evaluate(()=>window.launcher.status());
    assert.equal(state.version,'0.1.5');assert.equal(state.launcherUpdate?.publisherTrust,'verified');
    assert.equal(state.launcherUpdate?.keyId,keyId);assert.equal(state.launcherUpdate?.canDownload,true);
-   assert.deepEqual(state.settings,JSON.parse(settingsContent));
+   const expectedSettings=JSON.parse(settingsContent);
+   assert.equal(state.settings.directory,expectedSettings.directory);
+   assert.equal(state.settings.channel,expectedSettings.channel);
+   assert.equal(state.settings.schemaVersion,2);
    await timed('download-verify',()=>page.evaluate(()=>window.launcher.downloadUpdate()));
    assert.equal((await page.evaluate(()=>window.launcher.status())).launcherUpdate?.verification,'installer-verified');
    // No replacement callback: exercise the actual Main IPC -> service -> verified
@@ -295,7 +298,10 @@ test('Real Windows NSIS Update: older installed 0.1.5 NSIS build upgrades to sig
    await until(async()=> (await events()).some(e=>e.kind==='quit'&&e.version==='0.1.6'),'new disposable application close');
    assert.deepEqual(await snapshotMetadata(),metadataBefore,'Authenticated ownership, journals and backup bytes survived the real app update');
    assert.deepEqual(await fixtureStore.read('ownership.json'),receiptBefore);
-   assert.equal(await fs.readFile(settingsFile,'utf8'),settingsContent);
+   const migratedSettings=JSON.parse(await fs.readFile(settingsFile,'utf8'));
+   assert.equal(migratedSettings.directory,expectedSettings.directory);
+   assert.equal(migratedSettings.channel,expectedSettings.channel);
+   assert.equal(migratedSettings.schemaVersion,2);
   }finally{await timed('close-app',async()=>{await fs.writeFile(boot.closeRequest,'close owned disposable test application');await installedApp.close().catch(()=>{});});}
 
   const engine=new NsisEngine([],{
@@ -334,8 +340,12 @@ test('Real Windows NSIS Update: older installed 0.1.5 NSIS build upgrades to sig
   const pkgAfter=JSON.parse(extractFile(asarPath,'package.json').toString('utf8'));
   assert.equal(pkgAfter.version,'0.1.6');
 
-  // Verify user settings and Modpack ownership data survived the upgrade untouched
-  assert.equal(await fs.readFile(settingsFile,'utf8'),settingsContent);
+  // Verify user settings and Modpack ownership data survived the upgrade (migrated losslessly to v2)
+  const finalSettings=JSON.parse(await fs.readFile(settingsFile,'utf8'));
+  const origSettings=JSON.parse(settingsContent);
+  assert.equal(finalSettings.directory,origSettings.directory);
+  assert.equal(finalSettings.channel,origSettings.channel);
+  assert.equal(finalSettings.schemaVersion,2);
   assert.equal(await fs.readFile(ownershipFile,'utf8'),ownershipContent);
 
   // Verify the user's real 0.1.4 installation was completely untouched

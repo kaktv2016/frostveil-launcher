@@ -58,7 +58,7 @@ test('probeServerStatus parses valid live server payload and rejects malformed o
   const unreachable = await probeServerStatus(defaultServerEndpoint, async () => {
     throw new Error('ECONNREFUSED');
   });
-  assert.equal(unreachable.state, 'offline');
+  assert.equal(unreachable.state, 'unreachable');
   assert.match(unreachable.error ?? '', /unreachable/i);
 });
 

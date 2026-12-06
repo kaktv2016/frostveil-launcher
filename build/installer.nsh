@@ -8,5 +8,10 @@
   ${ifNot} ${isUpdated}
     ; Remove co-located Launcher data folder on full uninstall (never during upgrades).
     RMDir /r "$INSTDIR Data"
+    ; Clean up optional per-user Start-with-Windows login item if registered.
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "dev.skyrimrp.launcher"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Skyrim RP Launcher"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "electron.app.Skyrim RP Launcher"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "electron.app.skyrim-rp-launcher"
   ${endIf}
 !macroend

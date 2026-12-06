@@ -75,7 +75,13 @@ export class LauncherUpdateService {
   this.set({state:'error',message,canDownload:false,canInstall:false,progress:undefined,publisherTrust,verification:'failed'});
  }
  async check():Promise<void>{
-  if(this.disposed||!this.options.checkEnabled||this.lock||['downloaded','deferred','installing'].includes(this.value.state)||this.now()-this.lastCheck<30000)return;
+  if(this.disposed||!this.options.checkEnabled||this.lock||['downloaded','deferred','installing'].includes(this.value.state))return;
+  if(this.now()-this.lastCheck<30000){
+   if(this.value.state==='up-to-date'||this.value.state==='idle'){
+    this.set({message:'Checked recently — already on latest known release'});
+   }
+   return;
+  }
   this.lock=true;this.lastCheck=this.now();this.set({state:'checking',message:'Checking stable public GitHub releases',canDownload:false,canInstall:false,progress:undefined,availableVersion:undefined,releaseNotes:undefined});
   try{
    const info=await this.engine.check() as {version?:unknown;files?:unknown;releaseNotes?:unknown;keyId?:unknown;minimumLauncherVersion?:unknown}|null;
