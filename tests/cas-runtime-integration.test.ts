@@ -86,9 +86,14 @@ test('C03: Packaged production build refuses staging/test CAS config fail-closed
 
     const prodDefault = await resolveCasDistributionConfig({isPackaged: true, devMode: false});
     assert.deepEqual(prodDefault, PRODUCTION_CAS_CONFIG);
-    assert.equal(prodDefault.enabled, false);
+    assert.equal(prodDefault.enabled, true);
+    assert.equal(prodDefault.baseUrl, 'https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/cas/');
+    assert.ok(
+      prodDefault.trustKeys['frostveil-modpack-publisher-20261016']?.publicKeyPem.includes('BEGIN PUBLIC KEY')
+    );
     assert.equal(prodDefault.allowTestKeys, false);
     assert.equal(prodDefault.allowLoopbackHttp, false);
+    assert.equal(prodDefault.allowLegacyFallback, false);
 
     await assert.rejects(
       () => resolveCasDistributionConfig({isPackaged: true, devMode: false, stagingConfigPath: cfgFile}),

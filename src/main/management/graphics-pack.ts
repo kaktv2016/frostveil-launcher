@@ -118,6 +118,26 @@ const DEFAULT_MASTER_PLUGINS = [
   'Natural Waterfalls - Blackreach.esp',
 ];
 
+const DEFAULT_ACTIVE_PLUGINS = [
+  ...DEFAULT_MASTER_PLUGINS,
+  'SMIM-SE-Merged-All.esp',
+  'TerrainHelper.esp',
+  'BlendedRoads.esp',
+  'Parallax TXST Fixes.esp',
+  'Tomato Landscape.esp',
+  'Tomato Landscape - TPBF Patch.esp',
+  'Parallax TXST Fixes - BlendedRoads.esp',
+  "Freak's Floral Meadows.esp",
+  'Ulvenwald.esp',
+  'Azurite Weathers III.esp',
+  'Particle Patch.esp',
+  'Embers XD.esp',
+  'Lux.esp',
+  'Lux - USSEP patch.esp',
+  'Lux - Embers XD patch.esp',
+  'RaceMenu.esp',
+];
+
 export function getSystemTarPath(): string {
   if (process.platform === 'win32') {
     return path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -2074,6 +2094,65 @@ export class GraphicsPackService {
     if (existingLoadorder !== nextLoadorderText) {
       await atomicWriteFile(loadorderFile, nextLoadorderText);
     }
+  }
+
+  /**
+   * Reflects live Per-File CAS inspection status inside GraphicsPackState without fetching
+   * the superseded legacy monolithic graphics manifest.
+   */
+  markCasStatus(info: {
+    installed: boolean;
+    version?: string;
+    availableVersion?: string;
+    filesToStage?: number;
+    bytesToDownload?: number;
+  }): void {
+    const version = info.version ?? info.availableVersion;
+    const filesToStage = info.filesToStage ?? 0;
+    const bytesToDownload = info.bytesToDownload ?? 0;
+    this.update({
+      phase: info.installed ? 'complete' : 'idle',
+      installed: info.installed,
+      version: info.installed ? version : undefined,
+      availableVersion: info.availableVersion ?? version,
+      bytes: 0,
+      totalBytes: bytesToDownload,
+      speedMBps: 0,
+      pausable: false,
+      cancellable: false,
+      error: undefined,
+      message: info.installed
+        ? `✓ Frostveil Per-File CAS v${version ?? 'active'} verified (0 files pending)`
+        : `Frostveil Per-File CAS v${version ?? 'available'} ready (${filesToStage} files, ${(bytesToDownload / 1048576).toFixed(1)} MiB)`,
+    });
+  }
+
+  /**
+   * Applies canonical Frostveil plugin load order (only for plugins present in Data/)
+   * and SkyrimPrefs.ini safety settings after Per-File CAS installation/update.
+   */
+  async applyCasPostInstallConfig(gameDirectory: string, orderDirectory: string): Promise<void> {
+    await noLinks(gameDirectory);
+    const dataDir = path.join(gameDirectory, 'Data');
+    await noLinks(dataDir).catch(() => {});
+    const presentMasters = DEFAULT_MASTER_PLUGINS.filter(plugin => fsSync.existsSync(path.join(dataDir, plugin)));
+    const presentActive = DEFAULT_ACTIVE_PLUGINS.filter(plugin => fsSync.existsSync(path.join(dataDir, plugin)));
+    if (presentActive.length > 0 || presentMasters.length > 0) {
+      await this.activatePlugins(
+        {
+          version: 'cas',
+          generatedAt: new Date().toISOString(),
+          packageName: 'cas',
+          downloadUrl: '',
+          size: 0,
+          sha256: '',
+          activePlugins: presentActive,
+          masterPlugins: presentMasters,
+        },
+        orderDirectory
+      );
+    }
+    await this.enforceSkyrimPrefs();
   }
 
   private async enforceSkyrimPrefs(): Promise<void> {

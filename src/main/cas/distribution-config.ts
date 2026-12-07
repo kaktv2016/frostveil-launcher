@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {productionSource} from '../distribution/policy';
 import {noLinks} from '../files';
 import {hashCasPayload} from './manifest';
 import type {CasChannel, CasMigrationPolicy, CasTrustKeySet, SignedCasManifestEnvelope} from './types';
@@ -20,18 +21,27 @@ export interface CasDistributionConfig {
   migrationPolicy: CasMigrationPolicy;
 }
 
+const PRODUCTION_CAS_PUBLISHER_KEY_ID = 'frostveil-modpack-publisher-20261016';
+const PRODUCTION_CAS_PUBLISHER_KEY = productionSource.keys[PRODUCTION_CAS_PUBLISHER_KEY_ID]!;
+
 export const PRODUCTION_CAS_CONFIG: Readonly<CasDistributionConfig> = Object.freeze({
   mode: 'production',
-  enabled: false,
-  baseUrl: undefined,
+  enabled: true,
+  baseUrl: 'https://pub-276cbfc24fc84b30bbef7eaa4f57067c.r2.dev/cas/',
   stableManifestPath: 'latest.json',
   predownloadManifestPath: 'latest-predownload.json',
   expectedChannel: 'stable',
-  trustKeys: Object.freeze({}),
+  trustKeys: Object.freeze({
+    [PRODUCTION_CAS_PUBLISHER_KEY_ID]: Object.freeze({
+      publicKeyPem: PRODUCTION_CAS_PUBLISHER_KEY.publicKey,
+      revoked: PRODUCTION_CAS_PUBLISHER_KEY.revoked,
+      expiresAt: PRODUCTION_CAS_PUBLISHER_KEY.expiresAt,
+    }),
+  }),
   revokedReleaseIds: Object.freeze([]),
   allowLoopbackHttp: false,
   allowTestKeys: false,
-  allowLegacyFallback: true,
+  allowLegacyFallback: false,
   migrationPolicy: DEFAULT_CAS_MIGRATION_POLICY,
 });
 

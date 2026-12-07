@@ -365,10 +365,28 @@ async function start() {
       }
     }
     if (!skipPackChecks && settings.directory && !fixture && !smoke && !isDisposableUpdateTest) {
-      try {
-        await graphicsPack.inspect(settings.directory);
-      } catch (error) {
-        await log('Graphics pack check unavailable: ' + (error instanceof Error ? error.message : 'Unknown error'));
+      if (casCoordinator.isEnabled()) {
+        try {
+          const casCheck = await casCoordinator.inspectUpdate(settings.directory);
+          if (casCheck.plan) {
+            const bytesToDownload = casCheck.plan.blobsToDownload.reduce((sum, b) => sum + b.transportSize, 0);
+            graphicsPack.markCasStatus({
+              installed: !casCheck.available,
+              version: casCheck.plan.verified.payload.version,
+              availableVersion: casCheck.plan.verified.payload.version,
+              filesToStage: casCheck.plan.filesToStage.length,
+              bytesToDownload,
+            });
+          }
+        } catch (error) {
+          await log('CAS modpack check unavailable: ' + (error instanceof Error ? error.message : 'Unknown error'));
+        }
+      } else {
+        try {
+          await graphicsPack.inspect(settings.directory);
+        } catch (error) {
+          await log('Graphics pack check unavailable: ' + (error instanceof Error ? error.message : 'Unknown error'));
+        }
       }
     }
     state.productionDownloads = downloads.snapshot();
@@ -948,7 +966,10 @@ async function start() {
     noArgument(arg);
     const d = runtimeDirectories();
     if (casCoordinator.isEnabled()) {
-      await runCasSync('prepare');
+      const casOutcome = await runCasSync('prepare');
+      if (casOutcome.usedCas && !fixture) {
+        await graphicsPack.applyCasPostInstallConfig(d.game, d.config);
+      }
     }
     await runtimePreparation.prepare(d.game, d.config);
     await scan();
@@ -1178,12 +1199,24 @@ async function start() {
     if (smoke) throw Error('Graphics download is disabled in fixture smoke');
     if (!settings.directory) throw Error('Select a game folder first');
     const orderDirectory = fixture ? path.join(fixture, 'order') : path.join(process.env.LOCALAPPDATA ?? '', 'Skyrim Special Edition');
+    if (casCoordinator.isEnabled()) {
+      const casOutcome = await runCasSync('prepare');
+      if (casOutcome.usedCas) {
+        if (!fixture) {
+          await graphicsPack.applyCasPostInstallConfig(settings.directory, orderDirectory);
+        }
+        await scan();
+        await log(`Per-File CAS modpack v${casOutcome.result.version} synced and verified`);
+        return;
+      }
+    }
     await prepareGraphics(orderDirectory, true);
     await scan();
     await log('Graphics pack and original-source assets verified');
   });
   handler('cancel-graphics-pack', async arg => {
     noArgument(arg);
+    casOperation?.abort(Error('CAS operation cancelled'));
     graphicsPreparation?.abort(Error('Graphics preparation cancelled'));
     graphicsPack.cancel();
   });
@@ -1387,6 +1420,7 @@ async function start() {
           await downloads.prepareForPlay(settings.directory, orderDirectory);
           if (!fixture) await runtimePreparation.completeModpack(settings.directory, orderDirectory);
         } else if (!fixture) {
+          await graphicsPack.applyCasPostInstallConfig(settings.directory, orderDirectory);
           await runtimePreparation.prepare(settings.directory, orderDirectory);
         }
       }

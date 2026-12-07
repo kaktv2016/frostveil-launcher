@@ -60,6 +60,7 @@ export class CasRuntimeCoordinator {
     const cfg = options.config;
     this.client = new CasClient({
       cacheDir: this.casCacheDir,
+      extraBlobDirs: [path.join(this.preDownloadDir, 'blobs')],
       baseUrl: cfg.baseUrl,
       trustKeys: cfg.trustKeys,
       currentLauncherVersion: options.currentLauncherVersion,

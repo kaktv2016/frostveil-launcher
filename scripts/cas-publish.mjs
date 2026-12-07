@@ -174,13 +174,84 @@ async function walkSource(sourceDir) {
   return files;
 }
 
+async function walkAllowlist(sourceDir, allowlistPath, excludePaths) {
+  const root = path.resolve(sourceDir);
+  const rootStat = await fs.lstat(root);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error(`Source must be a real directory: ${root}`);
+  }
+  const rawJson = JSON.parse(await fs.readFile(path.resolve(allowlistPath), 'utf8'));
+  const decoded =
+    typeof rawJson.payloadBase64 === 'string'
+      ? JSON.parse(Buffer.from(rawJson.payloadBase64, 'base64').toString('utf8'))
+      : rawJson.payload ?? rawJson;
+  const entries = Array.isArray(decoded.managedFiles)
+    ? decoded.managedFiles
+    : Array.isArray(decoded.files)
+      ? decoded.files
+      : null;
+  if (!entries) {
+    throw new Error(`Allowlist file has no managedFiles or files array: ${allowlistPath}`);
+  }
+
+  const excludedLower = new Set(excludePaths.map((p) => p.replace(/\\/g, '/').toLowerCase()));
+  const files = [];
+  const seenLower = new Map();
+
+  for (const entry of entries) {
+    const relRaw = String(entry.path || '').replace(/\\/g, '/');
+    if (!relRaw) continue;
+    if (excludedLower.has(relRaw.toLowerCase())) {
+      continue;
+    }
+    const checked = assertSafeRelativePath(relRaw);
+    const prev = seenLower.get(checked.lower);
+    if (prev) {
+      throw new Error(`Case-insensitive path collision: "${prev}" vs "${checked.rel}"`);
+    }
+    seenLower.set(checked.lower, checked.rel);
+    const segments = checked.rel.split('/');
+    let cur = root;
+    for (let i = 0; i < segments.length - 1; i++) {
+      cur = path.join(cur, segments[i]);
+      const dirStat = await fs.lstat(cur);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw new Error(`Allowlist ancestor is symlink or non-directory: ${checked.rel}`);
+      }
+    }
+    const childAbs = path.join(root, ...segments);
+    const st = await fs.lstat(childAbs);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Allowlist entry missing or not a regular file: ${checked.rel}`);
+    }
+    const bytes = await fs.readFile(childAbs);
+    const digest = sha256(bytes);
+    if (typeof entry.sha256 === 'string' && entry.sha256.toLowerCase() !== digest) {
+      throw new Error(
+        `Allowlist SHA-256 mismatch for "${checked.rel}": expected ${entry.sha256}, got ${digest}`,
+      );
+    }
+    files.push({
+      relativePath: checked.rel,
+      absolutePath: childAbs,
+      size: bytes.length,
+      sha256: digest,
+    });
+  }
+
+  files.sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0));
+  return files;
+}
+
 function parseArgs(argv) {
   const opts = {
     channel: 'stable',
     minLauncherVersion: '0.1.0',
     expiresInDays: 30,
     encoding: 'zstd',
+    pointerName: 'latest.json',
     removed: [],
+    exclude: [],
     dryRun: false,
     json: false,
   };
@@ -212,6 +283,12 @@ function parseArgs(argv) {
       opts.expiresInDays = Number(argv[++i]);
     } else if (arg === '--encoding') {
       opts.encoding = argv[++i];
+    } else if (arg === '--pointer-name') {
+      opts.pointerName = argv[++i];
+    } else if (arg === '--runtime-allowlist') {
+      opts.runtimeAllowlist = argv[++i];
+    } else if (arg === '--exclude') {
+      opts.exclude.push(argv[++i]);
     } else if (arg === '--removed') {
       opts.removed.push(argv[++i]);
     } else if (arg === '--activate-after') {
@@ -239,7 +316,9 @@ async function main() {
     throw new Error(`Invalid encoding: ${opts.encoding}`);
   }
 
-  const files = await walkSource(opts.source);
+  const files = opts.runtimeAllowlist
+    ? await walkAllowlist(opts.source, opts.runtimeAllowlist, opts.exclude)
+    : await walkSource(opts.source);
   const activeLower = new Set(files.map((f) => f.relativePath.toLowerCase()));
   const removedPaths = [];
   for (const r of opts.removed) {
@@ -255,38 +334,58 @@ async function main() {
   const blobMetaByHash = new Map();
   let blobsWritten = 0;
   let blobsReused = 0;
+  let identityFallbackCount = 0;
   const manifestFiles = [];
 
   for (const item of files) {
     let meta = blobMetaByHash.get(item.sha256);
     if (!meta) {
-      const ext = opts.encoding === 'zstd' ? 'zst' : 'bin';
-      const blobRel = `blobs/${item.sha256}.${ext}`;
-      const blobAbs = path.join(outDir, ...blobRel.split('/'));
       let reused = false;
 
       if (!opts.dryRun) {
-        try {
-          const existing = await fs.readFile(blobAbs);
-          const decomp = opts.encoding === 'zstd' ? zstdDecompressSync(existing) : existing;
-          if (decomp.length === item.size && sha256(decomp) === item.sha256) {
-            meta = {
-              transportSha256: sha256(existing),
-              transportSize: existing.length,
-              blobPath: blobRel,
-            };
-            blobsReused += 1;
-            reused = true;
+        const candidates = opts.encoding === 'zstd' ? ['zstd', 'identity'] : ['identity'];
+        for (const enc of candidates) {
+          const ext = enc === 'zstd' ? 'zst' : 'bin';
+          const blobRel = `blobs/${item.sha256}.${ext}`;
+          const blobAbs = path.join(outDir, ...blobRel.split('/'));
+          try {
+            const existing = await fs.readFile(blobAbs);
+            if (enc === 'zstd' && item.size > Math.max(16384, existing.length * 90)) {
+              continue;
+            }
+            const decomp = enc === 'zstd' ? zstdDecompressSync(existing) : existing;
+            if (decomp.length === item.size && sha256(decomp) === item.sha256) {
+              meta = {
+                encoding: enc,
+                transportSha256: sha256(existing),
+                transportSize: existing.length,
+                blobPath: blobRel,
+              };
+              blobsReused += 1;
+              reused = true;
+              break;
+            }
+          } catch {
+            /* try next candidate or write fresh */
           }
-        } catch {
-          /* write fresh */
         }
       }
 
       if (!reused) {
         const raw = await fs.readFile(item.absolutePath);
-        const transport = opts.encoding === 'zstd' ? zstdCompressSync(raw) : raw;
+        let enc = opts.encoding;
+        let transport = enc === 'zstd' ? zstdCompressSync(raw) : raw;
+        // Preserve CAS_MAX_EXPANSION_RATIO (100) by falling back to identity when ratio > 90
+        if (enc === 'zstd' && raw.length > Math.max(16384, transport.length * 90)) {
+          enc = 'identity';
+          transport = raw;
+          identityFallbackCount += 1;
+        }
+        const ext = enc === 'zstd' ? 'zst' : 'bin';
+        const blobRel = `blobs/${item.sha256}.${ext}`;
+        const blobAbs = path.join(outDir, ...blobRel.split('/'));
         meta = {
+          encoding: enc,
           transportSha256: sha256(transport),
           transportSize: transport.length,
           blobPath: blobRel,
@@ -303,7 +402,7 @@ async function main() {
       path: item.relativePath,
       sha256: item.sha256,
       size: item.size,
-      encoding: opts.encoding,
+      encoding: meta.encoding,
       transportSha256: meta.transportSha256,
       transportSize: meta.transportSize,
       ownership: 'frostveil-managed',
@@ -390,7 +489,11 @@ async function main() {
     manifestSha256: sha256(Buffer.from(canonicalJson(payload), 'utf8')),
     publishedAt: new Date().toISOString(),
   };
-  await durableWrite(path.join(outDir, 'latest.json'), Buffer.from(JSON.stringify(pointer, null, 2), 'utf8'));
+  const safePointer = assertSafeRelativePath(opts.pointerName);
+  if (safePointer.rel.includes('/')) {
+    throw new Error(`--pointer-name must be a root-level filename: ${opts.pointerName}`);
+  }
+  await durableWrite(path.join(outDir, safePointer.rel), Buffer.from(JSON.stringify(pointer, null, 2), 'utf8'));
 
   const summary = {
     dryRun: false,
@@ -401,9 +504,10 @@ async function main() {
     uniqueBlobs: blobMetaByHash.size,
     blobsWritten,
     blobsReused,
+    identityFallbackCount,
     verifiedBlobs: verified.size,
     manifestPath: manifestRel,
-    pointerPath: 'latest.json',
+    pointerPath: opts.pointerName,
   };
   console.log(JSON.stringify(summary, null, 2));
 }
