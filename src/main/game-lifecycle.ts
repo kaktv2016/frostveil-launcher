@@ -38,7 +38,6 @@ export interface ProcessInspector {
 }
 
 export interface WindowController {
-  focusWindow(target: VerifiedProcessTarget): Promise<WindowActionResult>;
   requestGracefulClose(target: VerifiedProcessTarget): Promise<WindowActionResult>;
   dispose?(): Promise<void> | void;
 }
@@ -160,7 +159,6 @@ function snapshotMeaningfullyEqual(a: GameLifecycleSnapshot, b: GameLifecycleSna
     a.exitCode !== b.exitCode ||
     a.managed !== b.managed ||
     a.canPlay !== b.canPlay ||
-    a.canReturnToGame !== b.canReturnToGame ||
     a.canRequestClose !== b.canRequestClose
   ) {
     return false;
@@ -276,7 +274,7 @@ const POWERSHELL_EXE = path.join(
 
 /**
  * Persistent warm Windows PowerShell worker using strictly read-only process metadata
- * and non-destructive Win32 window messaging (SetForegroundWindow / PostMessageW WM_CLOSE).
+ * and non-destructive Win32 window messaging (PostMessageW WM_CLOSE).
  *
  * Security & Anti-Cheat invariants:
  * - Never calls TerminateProcess, Process.Kill, Stop-Process, or taskkill /F.
@@ -298,8 +296,6 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class FrostveilWin32 {
-  public const int SW_SHOW = 5;
-  public const int SW_RESTORE = 9;
   public const uint WM_CLOSE = 0x0010;
   public const uint GW_OWNER = 4;
   public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -341,18 +337,6 @@ public static class FrostveilWin32 {
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
-
-  [DllImport("user32.dll")]
-  public static extern bool IsIconic(IntPtr hWnd);
-
-  [DllImport("user32.dll")]
-  public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-  [DllImport("user32.dll")]
-  public static extern bool SetForegroundWindow(IntPtr hWnd);
-
-  [DllImport("user32.dll")]
-  public static extern IntPtr GetForegroundWindow();
 
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern bool PostMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
@@ -482,25 +466,6 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       $payload = @{ id = $id; ok = $true; processes = @($results.ToArray()) }
       [Console]::Out.WriteLine(($payload | ConvertTo-Json -Compress -Depth 4))
       [Console]::Out.Flush()
-    } elseif ($req.cmd -eq 'focus') {
-      $v = Resolve-VerifiedWindow $req
-      if (-not $v.ok) {
-        [Console]::Out.WriteLine((@{ id = $id; ok = $false; message = $v.message } | ConvertTo-Json -Compress))
-        [Console]::Out.Flush()
-      } else {
-        $hwnd = [IntPtr]$v.hwnd
-        if ([FrostveilWin32]::IsIconic($hwnd)) {
-          [void][FrostveilWin32]::ShowWindow($hwnd, [FrostveilWin32]::SW_RESTORE)
-        } else {
-          [void][FrostveilWin32]::ShowWindow($hwnd, [FrostveilWin32]::SW_SHOW)
-        }
-        $sf = [FrostveilWin32]::SetForegroundWindow($hwnd)
-        $fg = ([FrostveilWin32]::GetForegroundWindow() -eq $hwnd)
-        $ok = ($sf -or $fg)
-        $msg = if ($ok) { 'Game window focused' } else { 'Windows prevented bringing the game window to the foreground' }
-        [Console]::Out.WriteLine((@{ id = $id; ok = $ok; message = $msg } | ConvertTo-Json -Compress))
-        [Console]::Out.Flush()
-      }
     } elseif ($req.cmd -eq 'close') {
       $v = Resolve-VerifiedWindow $req
       if (-not $v.ok) {
@@ -727,26 +692,6 @@ export class WindowsProcessHelper implements ProcessInspector, WindowController 
         hasMainWindow: Boolean(item.hasMainWindow),
         mainWindowHandle: typeof item.mainWindowHandle === 'number' ? item.mainWindowHandle : null,
       }));
-  }
-
-  async focusWindow(target: VerifiedProcessTarget): Promise<WindowActionResult> {
-    try {
-      const res = await this.sendCommand({
-        cmd: 'focus',
-        pid: target.pid,
-        creationTimeMs: target.creationTimeMs,
-        exePath: target.exePath,
-      });
-      return {
-        ok: res.ok === true,
-        message: res.message || res.error || (res.ok ? 'Game window focused' : 'Failed to focus game window'),
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        message: err instanceof Error ? err.message : 'Failed to focus game window',
-      };
-    }
   }
 
   async requestGracefulClose(target: VerifiedProcessTarget): Promise<WindowActionResult> {
@@ -1003,7 +948,6 @@ export class GameLifecycleMonitor {
       exitCode: null,
       managed: true,
       canPlay: false,
-      canReturnToGame: false,
       canRequestClose: false,
       crashEvidence: undefined,
     });
@@ -1038,7 +982,6 @@ export class GameLifecycleMonitor {
         exitCode,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: {
           reason: 'nonzero-exit',
@@ -1080,36 +1023,10 @@ export class GameLifecycleMonitor {
       exitCode: null,
       managed: false,
       canPlay: true,
-      canReturnToGame: false,
       canRequestClose: false,
       crashEvidence: undefined,
     });
     return this.getSnapshot();
-  }
-
-  async returnToGame(): Promise<WindowActionResult> {
-    const snap = this.snapshot;
-    if (
-      (snap.phase !== 'RUNNING_MANAGED' && snap.phase !== 'RUNNING_EXTERNAL' && snap.phase !== 'EXITING') ||
-      snap.pid === null
-    ) {
-      return {ok: false, message: 'No running game process is currently tracked'};
-    }
-
-    const verified = await this.verifyTrackedProcessAlive(snap);
-    if (!verified) {
-      await this.pollNow();
-      return {
-        ok: false,
-        message: 'Tracked game process is no longer running or process identity changed',
-      };
-    }
-
-    return await this.windowController.focusWindow({
-      pid: verified.pid,
-      creationTimeMs: verified.creationTimeMs,
-      exePath: verified.exePath,
-    });
   }
 
   async requestGracefulClose(): Promise<WindowActionResult> {
@@ -1156,7 +1073,6 @@ export class GameLifecycleMonitor {
         exitCode: null,
         managed: true,
         canPlay: false,
-        canReturnToGame: true,
         canRequestClose: false,
         crashEvidence: undefined,
       });
@@ -1217,7 +1133,6 @@ export class GameLifecycleMonitor {
         exitCode: null,
         managed: false,
         canPlay: false,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: undefined,
       });
@@ -1250,7 +1165,6 @@ export class GameLifecycleMonitor {
           exitCode: null,
           managed: true,
           canPlay: false,
-          canReturnToGame: true,
           canRequestClose: nextPhase === 'RUNNING_MANAGED',
           crashEvidence: undefined,
         });
@@ -1299,7 +1213,6 @@ export class GameLifecycleMonitor {
         exitCode: null,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: undefined,
       });
@@ -1327,7 +1240,6 @@ export class GameLifecycleMonitor {
         exitCode: null,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: undefined,
       });
@@ -1380,7 +1292,6 @@ export class GameLifecycleMonitor {
           exitCode: null,
           managed: true,
           canPlay: false,
-          canReturnToGame: true,
           canRequestClose: true,
           crashEvidence: undefined,
         });
@@ -1406,7 +1317,6 @@ export class GameLifecycleMonitor {
           exitCode: null,
           managed: true,
           canPlay: false,
-          canReturnToGame: false,
           canRequestClose: false,
           crashEvidence: undefined,
         });
@@ -1430,7 +1340,6 @@ export class GameLifecycleMonitor {
         exitCode: ctx.loaderExitCode,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: {
           reason: 'nonzero-exit',
@@ -1452,7 +1361,6 @@ export class GameLifecycleMonitor {
         exitCode: null,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence: {
           reason: 'fresh-crash-log',
@@ -1474,7 +1382,6 @@ export class GameLifecycleMonitor {
       exitCode: null,
       managed: false,
       canPlay: true,
-      canReturnToGame: false,
       canRequestClose: false,
       crashEvidence: undefined,
     });
@@ -1525,7 +1432,6 @@ export class GameLifecycleMonitor {
         exitCode: session.observedExitCode,
         managed: false,
         canPlay: true,
-        canReturnToGame: false,
         canRequestClose: false,
         crashEvidence,
       });
@@ -1542,14 +1448,12 @@ export class GameLifecycleMonitor {
       exitCode: session.observedExitCode,
       managed: false,
       canPlay: true,
-      canReturnToGame: false,
       canRequestClose: false,
       crashEvidence: undefined,
     });
   }
 
   private enterExternal(proc: ProcessInfo, nowMs: number): void {
-    const isGameProcess = this.gameNameSet.has(normalizeProcessName(proc.name));
     this.commit({
       phase: 'RUNNING_EXTERNAL',
       pid: proc.pid,
@@ -1563,7 +1467,6 @@ export class GameLifecycleMonitor {
       exitCode: null,
       managed: false,
       canPlay: false,
-      canReturnToGame: isGameProcess,
       canRequestClose: false,
       crashEvidence: undefined,
     });

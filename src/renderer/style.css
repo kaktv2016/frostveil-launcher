@@ -177,17 +177,31 @@ summary:focus-visible,
   }
 }
 
-.fv-aurora-layer {
+.fv-bg-vignette {
   position: absolute;
   inset: 0;
   z-index: 1;
+  background:
+    linear-gradient(180deg, rgba(6, 9, 15, 0.56) 0%, rgba(6, 9, 15, 0.24) 30%, rgba(6, 9, 15, 0.34) 68%, rgba(6, 9, 15, 0.82) 100%),
+    linear-gradient(90deg, rgba(6, 9, 15, 0.72) 0%, rgba(6, 9, 15, 0.18) 48%, rgba(6, 9, 15, 0.64) 100%);
+  transition: background 0.45s ease;
+}
+
+.fv-bg-vignette.is-dimmed {
+  background: linear-gradient(180deg, rgba(6, 9, 15, 0.88) 0%, rgba(6, 9, 15, 0.8) 50%, rgba(6, 9, 15, 0.94) 100%);
+}
+
+.fv-aurora-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   mix-blend-mode: screen;
-  opacity: 0.88;
+  opacity: 0.96;
   transition: opacity 0.45s ease;
 }
 
 .fv-aurora-layer.is-dimmed {
-  opacity: 0.28;
+  opacity: 0.24;
 }
 
 .fv-aurora-canvas {
@@ -204,45 +218,63 @@ summary:focus-visible,
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 68% 42% at 62% 14%, rgba(62, 152, 206, 0.24), transparent 72%),
-    radial-gradient(ellipse 52% 34% at 32% 20%, rgba(126, 200, 242, 0.16), transparent 68%);
+    radial-gradient(ellipse 68% 44% at 58% 18%, rgba(54, 191, 224, 0.36), transparent 72%),
+    radial-gradient(ellipse 56% 36% at 28% 24%, rgba(88, 224, 184, 0.24), transparent 70%),
+    radial-gradient(ellipse 46% 30% at 78% 26%, rgba(36, 134, 196, 0.28), transparent 68%);
 }
 
-/* Dual-layer low-altitude Nordic fog */
+/* Tri-strata low-altitude Nordic mist floating across the lower atmospheric horizon */
 .fv-fog-stage {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   overflow: hidden;
   transition: opacity 0.45s ease;
+  pointer-events: none;
 }
 
 .fv-fog-stage.is-dimmed {
-  opacity: 0.2;
+  opacity: 0.16;
 }
 
 .fv-fog-stratum {
   position: absolute;
-  bottom: -6%;
-  left: -15%;
-  width: 130%;
-  height: 46%;
+  left: -18%;
+  width: 136%;
   will-change: transform;
+  pointer-events: none;
 }
 
 .fv-fog-far {
+  bottom: 6%;
+  height: 52%;
   background:
-    radial-gradient(ellipse 46% 52% at 24% 80%, rgba(120, 174, 214, 0.12), transparent 70%),
-    radial-gradient(ellipse 50% 48% at 76% 86%, rgba(86, 146, 188, 0.11), transparent 72%);
-  animation: fvFogDriftFar 28s ease-in-out infinite alternate;
+    radial-gradient(ellipse 44% 58% at 22% 72%, rgba(132, 192, 226, 0.24), transparent 68%),
+    radial-gradient(ellipse 48% 54% at 74% 68%, rgba(92, 162, 206, 0.22), transparent 70%),
+    radial-gradient(ellipse 38% 48% at 50% 80%, rgba(114, 178, 214, 0.18), transparent 72%);
+  filter: blur(18px);
+  animation: fvFogDriftFar 26s ease-in-out infinite alternate;
+}
+
+.fv-fog-mid {
+  bottom: 4%;
+  height: 44%;
+  background:
+    radial-gradient(ellipse 38% 52% at 38% 76%, rgba(164, 214, 240, 0.22), transparent 64%),
+    radial-gradient(ellipse 42% 54% at 82% 82%, rgba(124, 188, 222, 0.2), transparent 66%),
+    radial-gradient(ellipse 32% 46% at 14% 84%, rgba(146, 202, 234, 0.18), transparent 66%);
+  filter: blur(14px);
+  animation: fvFogDriftMid 21s ease-in-out infinite alternate;
 }
 
 .fv-fog-near {
+  bottom: 2%;
   height: 36%;
   background:
-    radial-gradient(ellipse 42% 60% at 54% 92%, rgba(168, 214, 242, 0.09), transparent 68%),
-    radial-gradient(ellipse 36% 48% at 15% 95%, rgba(130, 184, 222, 0.08), transparent 70%);
-  animation: fvFogDriftNear 21s ease-in-out infinite alternate;
+    radial-gradient(ellipse 40% 56% at 58% 84%, rgba(188, 228, 248, 0.2), transparent 64%),
+    radial-gradient(ellipse 34% 48% at 20% 88%, rgba(154, 208, 238, 0.18), transparent 66%);
+  filter: blur(10px);
+  animation: fvFogDriftNear 16s ease-in-out infinite alternate;
 }
 
 .fv-fog-stage.is-paused .fv-fog-stratum {
@@ -251,33 +283,44 @@ summary:focus-visible,
 
 @keyframes fvFogDriftFar {
   0% {
-    transform: translate3d(-2.5%, 0, 0);
+    transform: translate3d(-4.5%, 0.5%, 0);
   }
   100% {
-    transform: translate3d(2.5%, -1.5%, 0);
+    transform: translate3d(4.5%, -2.2%, 0);
+  }
+}
+
+@keyframes fvFogDriftMid {
+  0% {
+    transform: translate3d(4%, -1%, 0);
+  }
+  100% {
+    transform: translate3d(-4.5%, 1.5%, 0);
   }
 }
 
 @keyframes fvFogDriftNear {
   0% {
-    transform: translate3d(3%, 0, 0);
+    transform: translate3d(-3.5%, 0, 0);
   }
   100% {
-    transform: translate3d(-3%, -1%, 0);
+    transform: translate3d(5%, -1.8%, 0);
   }
 }
 
-.fv-bg-vignette {
+/* Edge-only readability scrim behind TopBar and PlayDock (leaves central sky & lower mist clear) */
+.fv-ui-readability-scrim {
   position: absolute;
   inset: 0;
-  z-index: 3;
+  z-index: 4;
+  pointer-events: none;
   background:
-    linear-gradient(180deg, rgba(6, 9, 15, 0.86) 0%, rgba(6, 9, 15, 0.16) 24%, rgba(6, 9, 15, 0.3) 64%, rgba(6, 9, 15, 0.96) 100%),
-    linear-gradient(90deg, rgba(6, 9, 15, 0.78) 0%, rgba(6, 9, 15, 0.26) 48%, rgba(6, 9, 15, 0.72) 100%);
+    linear-gradient(180deg, rgba(6, 9, 15, 0.72) 0%, rgba(6, 9, 15, 0.12) 10%, transparent 18%, transparent 80%, rgba(6, 9, 15, 0.56) 91%, rgba(6, 9, 15, 0.92) 100%);
 }
 
-.fv-bg-vignette.is-dimmed {
-  background: linear-gradient(180deg, rgba(6, 9, 15, 0.92) 0%, rgba(6, 9, 15, 0.82) 50%, rgba(6, 9, 15, 0.95) 100%);
+.fv-ui-readability-scrim.is-dimmed {
+  background:
+    linear-gradient(180deg, rgba(6, 9, 15, 0.78) 0%, transparent 16%, transparent 84%, rgba(6, 9, 15, 0.92) 100%);
 }
 
 /* ==================== OPTIONAL STARTUP INTRO ==================== */

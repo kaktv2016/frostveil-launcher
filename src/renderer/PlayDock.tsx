@@ -1,6 +1,6 @@
 import React, {useEffect, useId, useRef, useState} from 'react';
 import {AnimatePresence, m} from 'motion/react';
-import {AlertTriangle, ArrowUpRight, CornerUpRight, FolderOpen, Pause, Play, Power, X} from 'lucide-react';
+import {AlertTriangle, ArrowUpRight, FolderOpen, Pause, Play, Power, X} from 'lucide-react';
 import type {LauncherUpdate} from '../shared/contracts';
 import {
   initialGameLifecycle,
@@ -27,7 +27,6 @@ export interface PlayDockProps {
   canCancel?: boolean;
   onPlay: () => void | Promise<void>;
   onSelectFolder?: () => void | Promise<void>;
-  onReturnToGame?: () => void | Promise<{ok: boolean; message: string} | void>;
   onRequestClose?: () => void | Promise<{ok: boolean; message: string} | void>;
   onPause?: () => void | Promise<void>;
   onResume?: () => void | Promise<void>;
@@ -88,7 +87,6 @@ export interface PlayDockViewModel {
   progressValue: number;
   progressMax: number;
   metricsText: string | null;
-  showReturnToGame: boolean;
   showRequestClose: boolean;
   showPause: boolean;
   showResume: boolean;
@@ -262,7 +260,6 @@ export function derivePlayDockViewModel(params: {
     progressValue,
     progressMax,
     metricsText,
-    showReturnToGame: lifecycle.canReturnToGame,
     showRequestClose: lifecycle.canRequestClose && lifecycle.managed && lifecycle.phase === 'RUNNING_MANAGED',
     showPause: Boolean(operationProgress?.pausable && !operationProgress.paused),
     showResume: Boolean(operationProgress?.pausable && operationProgress.paused),
@@ -290,7 +287,6 @@ export function PlayDock({
   canCancel,
   onPlay,
   onSelectFolder,
-  onReturnToGame,
   onRequestClose,
   onPause,
   onResume,
@@ -343,25 +339,6 @@ export function PlayDock({
       return;
     }
     void onPlay();
-  };
-
-  const handleReturnToGame = async () => {
-    if (!onReturnToGame || actionBusy) return;
-    setActionBusy(true);
-    setActionFeedback(null);
-    try {
-      const res = await onReturnToGame();
-      if (res && typeof res.ok === 'boolean' && !res.ok) {
-        setActionFeedback({ok: false, message: res.message});
-      }
-    } catch (err) {
-      setActionFeedback({
-        ok: false,
-        message: err instanceof Error ? err.message : 'Unable to focus game window',
-      });
-    } finally {
-      setActionBusy(false);
-    }
   };
 
   const handleConfirmGracefulClose = async () => {
@@ -620,22 +597,6 @@ export function PlayDock({
 
         <div className="dock-cta">
           <div className="fv-cta-group">
-            {vm.showReturnToGame && onReturnToGame && (
-              <m.button
-                type="button"
-                className="secondary fv-return-btn"
-                data-testid="return-to-game-btn"
-                disabled={actionBusy}
-                whileTap={reducedMotion ? undefined : {scale: 0.985}}
-                transition={PRESS_SPRING}
-                onClick={() => {
-                  void handleReturnToGame();
-                }}
-              >
-                <CornerUpRight size={14} strokeWidth={1.75} aria-hidden="true" />
-                {t(lang, 'play.returnToGame')}
-              </m.button>
-            )}
             <m.button
               type="button"
               data-testid="play-cta"

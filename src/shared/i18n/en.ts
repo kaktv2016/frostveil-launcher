@@ -31,7 +31,6 @@ export const en: Record<I18nKey, string> = {
   'play.unknown': 'CHECKING GAME…',
   'play.selectFolder': 'SELECT GAME FOLDER',
   'play.updating': 'UPDATING LAUNCHER…',
-  'play.returnToGame': 'Return to Game',
   'play.closeGame': 'CLOSE GAME',
   'play.requestClose': 'Request Graceful Close',
   'play.closeConfirmTitle': 'Confirm Graceful Close Request',
@@ -346,7 +345,6 @@ export const en: Record<I18nKey, string> = {
   // Tray
   'tray.open': 'Open Frostveil Launcher',
   'tray.play': 'Play Skyrim RP',
-  'tray.returnToGame': 'Return to Skyrim',
   'tray.statusRunning': 'Status: Playing Skyrim',
   'tray.statusIdle': 'Status: Ready',
   'tray.quit': 'Quit Frostveil Launcher',
@@ -387,7 +385,6 @@ export const en: Record<I18nKey, string> = {
   'action.open-diagnostics': 'Open Diagnostics',
   'action.open-settings': 'Open Settings',
   'action.retry': 'Retry',
-  'action.return-to-game': 'Return to Game',
   'action.open-crash-logs': 'Open Crash Logs',
   'action.export-support': 'Export Support Bundle',
   'action.cancel': 'Cancel',

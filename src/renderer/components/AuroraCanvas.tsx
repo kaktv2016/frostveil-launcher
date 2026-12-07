@@ -9,7 +9,7 @@ void main() {
 }
 `;
 
-// Restrained Nordic Borealis curtain shader — deep fjord teal to pale glacial cyan
+// Restrained yet unmistakable Nordic Borealis curtain shader — flowing cold blue, cyan & subtle northern emerald
 const FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 
@@ -49,25 +49,48 @@ float snoise(vec2 v) {
   return 130.0 * dot(m, g);
 }
 
+// Compute one flowing aurora ribbon with realistic vertical ray striations and soft upper fade
+float auroraRibbon(vec2 uv, float baseHeight, float freqX, float speed, float thickness, float t) {
+  float bend = snoise(vec2(uv.x * freqX + t * speed, t * 0.22)) * 0.13;
+  float fold = snoise(vec2(uv.x * (freqX * 2.3) - t * (speed * 0.7), t * 0.31)) * 0.055;
+  float ridgeY = baseHeight + bend + fold;
+  float dist = uv.y - ridgeY;
+
+  // Sharp luminous lower edge of the curtain fading smoothly upward into the night sky
+  float lowerEdge = smoothstep(-0.045, 0.028, dist);
+  float upperTail = exp(-max(dist, 0.0) * (1.0 / max(thickness, 0.04)));
+
+  // Vertical magnetic curtain rays shimmering slowly along X
+  float raysA = snoise(vec2(uv.x * 11.0 + bend * 4.5 + t * 0.28, uv.y * 1.2 - t * 0.18)) * 0.5 + 0.5;
+  float raysB = snoise(vec2(uv.x * 21.0 - t * 0.22, uv.y * 0.85 + t * 0.12)) * 0.5 + 0.5;
+  float shimmer = mix(0.55, 1.28, raysA * 0.65 + raysB * 0.35);
+
+  return lowerEdge * upperTail * shimmer;
+}
+
 void main() {
   vec2 uv = gl_FragCoord.xy / uResolution;
-  float t = uTime * 0.075;
+  float t = uTime * 0.14;
 
-  // Dual slow-moving curtains focused on the upper sky horizon
-  float waveA = snoise(vec2(uv.x * 2.1 + t * 0.8, t * 0.45)) * 0.5 + 0.5;
-  float waveB = snoise(vec2(uv.x * 3.4 - t * 0.6, uv.y * 1.1 + t * 0.3)) * 0.5 + 0.5;
-  float ribbon = mix(waveA, waveB, 0.45);
+  // Three slow intersecting atmospheric curtains sweeping across the upper-mid Nordic sky
+  float ribbon1 = auroraRibbon(uv, 0.56, 1.55, 0.36, 0.19, t);
+  float ribbon2 = auroraRibbon(uv, 0.67, 2.10, -0.28, 0.17, t + 4.3);
+  float ribbon3 = auroraRibbon(uv, 0.48, 1.25, 0.21, 0.14, t + 9.7) * 0.62;
 
-  float height = exp(ribbon * 1.2 - 0.52);
-  float verticalMask = smoothstep(0.28, 0.88, uv.y) * smoothstep(1.02, 0.78, uv.y);
-  float curtain = smoothstep(0.14, 0.64, (uv.y * 1.48 - height * 0.40)) * verticalMask;
+  // Keep lower valley and extreme top bar clear so UI controls remain crisp
+  float skyWindow = smoothstep(0.28, 0.54, uv.y) * smoothstep(1.01, 0.87, uv.y);
+  // Subtle horizontal framing so ribbons sweep gracefully across the scene
+  float horizMask = smoothstep(-0.04, 0.16, uv.x) * smoothstep(1.04, 0.82, uv.x);
 
-  // Nordic Borealis color ramp: deep fjord -> glacial teal -> pale ice cyan
-  vec3 ramp1 = mix(uColorStops[0], uColorStops[1], clamp(uv.x * 1.05 + ribbon * 0.3, 0.0, 1.0));
-  vec3 ramp2 = mix(ramp1, uColorStops[2], clamp(waveB * 0.72, 0.0, 1.0));
+  // Color progression: deep glacial blue -> boreal cyan -> subtle northern emerald-teal along crests
+  float crestFactor = clamp(ribbon1 * 0.72 + ribbon2 * 0.58, 0.0, 1.0);
+  vec3 col1 = mix(uColorStops[0], uColorStops[1], clamp(uv.x * 0.75 + 0.22 + sin(t * 0.4) * 0.12, 0.0, 1.0));
+  vec3 col2 = mix(col1, uColorStops[2], clamp(smoothstep(0.22, 0.88, crestFactor) * 0.78, 0.0, 1.0));
+  vec3 finalColor = mix(col2, uColorStops[1] * 1.15, clamp(ribbon3 * 0.5, 0.0, 0.45));
 
-  float alpha = clamp(curtain * 0.58, 0.0, 0.56);
-  fragColor = vec4(ramp2 * alpha, alpha);
+  float intensity = clamp((ribbon1 * 0.66 + ribbon2 * 0.54 + ribbon3 * 0.42) * skyWindow * horizMask, 0.0, 1.0);
+  float alpha = clamp(intensity * 0.72, 0.0, 0.68);
+  fragColor = vec4(finalColor * alpha, alpha);
 }
 `;
 
@@ -162,9 +185,9 @@ export function AuroraCanvas({dimmed = false}: {dimmed?: boolean}) {
         canvas.dataset.testid = 'aurora-webgl-canvas';
         container.appendChild(canvas);
 
-        const c0 = new Color('#0c2f4a');
-        const c1 = new Color('#2676a6');
-        const c2 = new Color('#8bd4f6');
+        const c0 = new Color('#145a8c');
+        const c1 = new Color('#36bfe0');
+        const c2 = new Color('#58e0b8');
 
         const geometry = new Triangle(gl);
         const program = new Program(gl, {

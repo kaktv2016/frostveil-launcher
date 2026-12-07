@@ -123,7 +123,6 @@ try {
       exitCode: null,
       managed: true,
       canPlay: false,
-      canReturnToGame: true,
       canRequestClose: true,
       updatedAt: new Date().toISOString(),
     });

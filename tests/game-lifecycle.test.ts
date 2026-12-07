@@ -47,15 +47,8 @@ class MockInspector implements ProcessInspector {
 }
 
 class MockWindowController implements WindowController {
-  focusCalls: VerifiedProcessTarget[] = [];
   closeCalls: VerifiedProcessTarget[] = [];
-  focusResult: WindowActionResult = {ok: true, message: 'Game window focused'};
   closeResult: WindowActionResult = {ok: true, message: 'Graceful close request (WM_CLOSE) posted'};
-
-  async focusWindow(target: VerifiedProcessTarget): Promise<WindowActionResult> {
-    this.focusCalls.push({...target});
-    return {...this.focusResult};
-  }
 
   async requestGracefulClose(target: VerifiedProcessTarget): Promise<WindowActionResult> {
     this.closeCalls.push({...target});
@@ -151,7 +144,6 @@ test('managed launch lifecycle: IDLE -> LAUNCHING (loader exits 0 before SkyrimS
   assert.equal(running.managed, true);
   assert.equal(running.pid, 4242);
   assert.equal(running.canPlay, false);
-  assert.equal(running.canReturnToGame, true);
   assert.equal(running.canRequestClose, true);
   assert.equal(monitor.isRunningOrUnsafe(), true);
 
@@ -164,7 +156,6 @@ test('managed launch lifecycle: IDLE -> LAUNCHING (loader exits 0 before SkyrimS
   assert.equal(afterExit.phase, 'IDLE');
   assert.equal(afterExit.managed, false);
   assert.equal(afterExit.canPlay, true);
-  assert.equal(afterExit.canReturnToGame, false);
   assert.equal(afterExit.canRequestClose, false);
   assert.equal(afterExit.crashEvidence, undefined);
   assert.ok(afterExit.exitedAt);
@@ -211,7 +202,6 @@ test('external SkyrimSE detection blocks Play & writes, rejects requestGracefulC
   assert.equal(snap.phase, 'RUNNING_EXTERNAL');
   assert.equal(snap.managed, false);
   assert.equal(snap.canPlay, false);
-  assert.equal(snap.canReturnToGame, true);
   assert.equal(snap.canRequestClose, false);
   assert.equal(monitor.isRunningOrUnsafe(), true);
   assert.equal(monitor.isUnsafeForWrites(), true);
@@ -220,11 +210,6 @@ test('external SkyrimSE detection blocks Play & writes, rejects requestGracefulC
   const closeRes = await monitor.requestGracefulClose();
   assert.equal(closeRes.ok, false);
   assert.equal(windowController.closeCalls.length, 0);
-
-  // returnToGame IS allowed for external sessions
-  const focusRes = await monitor.returnToGame();
-  assert.equal(focusRes.ok, true);
-  assert.equal(windowController.focusCalls.length, 1);
 
   // Even if external process exits after 2 seconds (and even if a crash log exists),
   // external exit MUST transition cleanly to IDLE, NEVER CRASH_SUSPECTED
@@ -366,7 +351,6 @@ test('process inspection failure transitions fail-closed to UNKNOWN and blocks w
   const unknown = await monitor.pollNow();
   assert.equal(unknown.phase, 'UNKNOWN');
   assert.equal(unknown.canPlay, false);
-  assert.equal(unknown.canReturnToGame, false);
   assert.equal(unknown.canRequestClose, false);
   assert.equal(monitor.isRunningOrUnsafe(), true);
   assert.equal(monitor.isUnsafeForWrites(), true);
@@ -483,7 +467,7 @@ test('evidence-based CRASH_SUSPECTED triggers on early exit, fresh crash log, or
   await monitor.dispose();
 });
 
-test('returnToGame and requestGracefulClose report window controller failures honestly and never force-kill', async () => {
+test('requestGracefulClose reports window controller failures honestly and never force-kill', async () => {
   const clock = new MockClock();
   const inspector = new MockInspector();
   const windowController = new MockWindowController();
@@ -500,12 +484,6 @@ test('returnToGame and requestGracefulClose report window controller failures ho
     {pid: 9001, name: 'SkyrimSE', exePath: 'C:\\Skyrim\\SkyrimSE.exe', creationTimeMs: clock.currentMs},
   ];
   await monitor.pollNow();
-
-  // Focus fails -> reported honestly
-  windowController.focusResult = {ok: false, message: 'No visible game window found'};
-  const focusFail = await monitor.returnToGame();
-  assert.equal(focusFail.ok, false);
-  assert.match(focusFail.message, /no visible game window/i);
 
   // Graceful close fails -> reported honestly, does NOT transition to EXITING
   windowController.closeResult = {ok: false, message: 'Failed to post WM_CLOSE'};
@@ -609,7 +587,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
     exitCode: null,
     managed: false,
     canPlay: true,
-    canReturnToGame: false,
     canRequestClose: false,
     updatedAt: new Date().toISOString(),
   };
@@ -627,7 +604,7 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
   assert.equal(missingDir.ctaLabel, 'SELECT GAME FOLDER');
   assert.equal(missingDir.ctaDisabled, false);
 
-  // Running managed -> Primary CTA turns into red CLOSE GAME button (opens confirm modal), Return to Game shown
+  // Running managed -> Primary CTA turns into red CLOSE GAME button (opens confirm modal); Return to Game removed by owner
   const runningManaged = derivePlayDockViewModel({
     lang: 'en',
     lifecycle: {
@@ -636,7 +613,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
       pid: 1234,
       managed: true,
       canPlay: false,
-      canReturnToGame: true,
       canRequestClose: true,
     },
     hasDirectory: true,
@@ -648,7 +624,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
   assert.equal(runningManaged.ctaVariant, 'danger');
   assert.equal(runningManaged.ctaDisabled, false);
   assert.equal(runningManaged.ctaLabel, 'CLOSE GAME');
-  assert.equal(runningManaged.showReturnToGame, true);
   assert.equal(runningManaged.showRequestClose, true);
 
   const runningManagedTh = derivePlayDockViewModel({
@@ -659,7 +634,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
       pid: 1234,
       managed: true,
       canPlay: false,
-      canReturnToGame: true,
       canRequestClose: true,
     },
     hasDirectory: true,
@@ -670,7 +644,7 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
   assert.equal(runningManagedTh.ctaLabel, 'ปิดเกม');
   assert.equal(runningManagedTh.ctaVariant, 'danger');
 
-  // Running external -> Return to Game shown, Request Close hidden
+  // Running external -> Play disabled, Request Close hidden
   const runningExternal = derivePlayDockViewModel({
     lang: 'en',
     lifecycle: {
@@ -679,7 +653,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
       pid: 1234,
       managed: false,
       canPlay: false,
-      canReturnToGame: true,
       canRequestClose: false,
     },
     hasDirectory: true,
@@ -689,7 +662,6 @@ test('PlayDock view model enforces CTA disable rules, Select Folder mode, and ho
   });
   assert.equal(runningExternal.ctaDisabled, true);
   assert.equal(runningExternal.ctaLabel, 'SKYRIM DETECTED');
-  assert.equal(runningExternal.showReturnToGame, true);
   assert.equal(runningExternal.showRequestClose, false);
 
   // Updater downloading -> Play disabled with play.updating label

@@ -10,7 +10,6 @@ export type RecoveryActionId =
   | 'open-diagnostics'
   | 'open-settings'
   | 'retry'
-  | 'return-to-game'
   | 'open-crash-logs'
   | 'export-support'
   | 'cancel';
@@ -25,7 +24,6 @@ export const ALLOWED_RECOVERY_ACTIONS: ReadonlySet<RecoveryActionId> = new Set([
   'open-diagnostics',
   'open-settings',
   'retry',
-  'return-to-game',
   'open-crash-logs',
   'export-support',
   'cancel',
@@ -128,7 +126,7 @@ export function classifyError(err: unknown, operationId = nextOperationId()): La
       severity: 'warning',
       recoverable: true,
       messageKey: 'err.gameRunning',
-      suggestedAction: 'return-to-game',
+      suggestedAction: 'none',
       operationId,
       technicalDetails: redacted,
     };

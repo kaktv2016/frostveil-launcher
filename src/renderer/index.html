@@ -1,1 +1,30 @@
-<!doctype html><html lang="th"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Frostveil Launcher</title></head><body><div id="root"></div><script type="module" src="/main.tsx"></script></body></html>
+<!doctype html>
+<html lang="th" data-fv-boot="animated">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Frostveil Launcher</title>
+    <link rel="stylesheet" href="./boot-splash.css" />
+  </head>
+  <body>
+    <div id="fv-boot-splash" role="presentation" data-testid="boot-splash">
+      <div class="fv-boot-aurora" aria-hidden="true"></div>
+      <div class="fv-boot-motes" aria-hidden="true">
+        <span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span>
+      </div>
+      <div class="fv-boot-emblem">
+        <div class="fv-boot-crest-wrap">
+          <img src="./assets/frostveil-crest.png" alt="Frostveil" class="fv-boot-crest" draggable="false" />
+          <div class="fv-boot-glint" aria-hidden="true"></div>
+        </div>
+        <div class="fv-boot-wordmark">FROSTVEIL</div>
+        <div class="fv-boot-rule" aria-hidden="true"></div>
+        <div class="fv-boot-subtitle">SKYRIM MULTIPLAYER RP</div>
+      </div>
+      <div class="fv-boot-hint" id="fv-boot-hint"></div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

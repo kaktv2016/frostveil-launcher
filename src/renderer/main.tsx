@@ -81,6 +81,7 @@ function LauncherShell({
 }) {
   const [tab, setTab] = useState<TabId>('Dashboard');
   const [busy, setBusy] = useState(false);
+  const [bootSettled, setBootSettled] = useState(false);
   const [activeError, setActiveError] = useState<{tab: TabId; error: LauncherError} | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [offlineConfirmOpen, setOfflineConfirmOpen] = useState(false);
@@ -141,9 +142,25 @@ function LauncherShell({
     [mergeDashboard, tab]
   );
 
-  // Initial scan on mount
+  // Fast initial Dashboard hydration via status() before background scan() so splash never waits on disk I/O
   useEffect(() => {
-    void act(() => window.launcher.scan(), 'Dashboard');
+    let active = true;
+    void window.launcher
+      .status()
+      .then(initial => {
+        if (!active) return;
+        mergeDashboard(initial);
+        setBootSettled(true);
+      })
+      .catch(() => {
+        if (active) setBootSettled(true);
+      })
+      .finally(() => {
+        if (active) void act(() => window.launcher.scan(), 'Dashboard');
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Auto-clear resolved domain errors
@@ -227,12 +244,6 @@ function LauncherShell({
     void act(() => window.launcher.play(), 'Dashboard');
   };
 
-  const handleReturnToGame = async () => {
-    const res = await window.launcher.returnToGame();
-    if (!res.ok) pushToast('warning', res.message || t(lang, 'err.unknown'));
-    return res;
-  };
-
   const handleRequestCloseGame = async () => {
     const res = await window.launcher.requestCloseGame();
     pushToast(res.ok ? 'info' : 'warning', res.message);
@@ -284,9 +295,6 @@ function LauncherShell({
         break;
       case 'retry':
         void act(() => window.launcher.play(), 'Dashboard');
-        break;
-      case 'return-to-game':
-        void handleReturnToGame();
         break;
       case 'open-crash-logs':
         void window.launcher.openLogsFolder();
@@ -405,8 +413,8 @@ function LauncherShell({
       {/* Layered Cinematic Nordic Environment (Wallpaper + OGL Aurora + Dual Mist + Vignette) */}
       <AmbientStage bg={bg} dimmed={tab !== 'Dashboard'} />
 
-      {/* Optional Short Cold-Launch Crest Reveal */}
-      <StartupIntro lang={lang} readyToDecide={data !== null} />
+      {/* Single continuous cold-launch splash coordinator (no duplicate animation) */}
+      <StartupIntro lang={lang} readyToDecide={data !== null || bootSettled} />
 
       {/* Frameless Nordic Top Navigation Bar with Motion layoutId Indicator */}
       <TopBar
@@ -544,7 +552,6 @@ function LauncherShell({
                 canCancel={busy || runtimeActive || graphicsActive || downloadsActive}
                 onPlay={handlePlayRequest}
                 onSelectFolder={() => act(() => window.launcher.chooseDirectory(), 'Dashboard')}
-                onReturnToGame={handleReturnToGame}
                 onRequestClose={handleRequestCloseGame}
                 onPause={() => {
                   void window.launcher.pauseDownload().then(mergeDashboard).catch(() => {});

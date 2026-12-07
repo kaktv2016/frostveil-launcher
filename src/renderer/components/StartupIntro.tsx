@@ -1,18 +1,25 @@
-import React, {useEffect, useState} from 'react';
-import {AnimatePresence, m} from 'motion/react';
+import {useEffect, useRef} from 'react';
 import type {Language} from '../../shared/lifecycle';
 import {t} from '../../shared/i18n';
-import {NORDIC_EASE} from '../motion/tokens';
 import {useMotionRuntime} from '../motion/MotionRuntimeContext';
-import frostveilCrest from '../assets/frostveil-crest.png';
 
 /**
- * Brief (<= 1,050 ms), optional cold-startup reveal showcasing the official Frostveil
- * dragon crest with a single restrained frost-glint sweep.
- * - Never blocks background IPC scanning.
- * - Instantly skippable via click, Escape, or any key.
- * - Automatically bypassed in Reduced Motion, Low-Performance, minimized launch, or smoke fixtures.
+ * Coordinates seamless dismissal of the single pre-React `#fv-boot-splash` screen
+ * rendered directly from `index.html` + `boot-splash.css` before React initializes.
+ *
+ * Guarantees:
+ * - Zero duplicate startup animations (single continuous splash from first paint to Dashboard).
+ * - Never adds artificial full delays after the app is already ready (measures from navigation t=0).
+ * - In `static` mode (startupAnimation=false, Reduced Motion, or Low-Performance), dismisses
+ *   immediately once initial Dashboard state is ready (0 ms decorative hold).
+ * - Instantly skippable via click or any non-modifier key in animated mode.
+ * - Fail-safe timeout guarantees the user can never be trapped on the splash screen even on IPC error.
  */
+const MIN_ANIMATED_REVEAL_MS = 950;
+const FAILSAFE_DISMISS_MS = 4000;
+const FADE_OUT_ANIMATED_MS = 350;
+const FADE_OUT_STATIC_MS = 150;
+
 export function StartupIntro({
   lang,
   readyToDecide,
@@ -20,57 +27,97 @@ export function StartupIntro({
   lang: Language;
   readyToDecide: boolean;
 }) {
-  const {allowStartupIntro} = useMotionRuntime();
-  const [phase, setPhase] = useState<'pending' | 'playing' | 'done'>('pending');
+  const {allowStartupIntro, reducedMotion, lowPerformance} = useMotionRuntime();
+  const dismissedRef = useRef(false);
 
-  useEffect(() => {
-    if (phase !== 'pending' || !readyToDecide) return;
-    if (!allowStartupIntro) {
-      setPhase('done');
+  const dismissSplash = (instant = false) => {
+    if (dismissedRef.current) return;
+    dismissedRef.current = true;
+    const el = document.getElementById('fv-boot-splash');
+    if (!el) return;
+    const bootMode = document.documentElement.getAttribute('data-fv-boot');
+    if (instant || bootMode === 'skip') {
+      el.remove();
       return;
     }
-    setPhase('playing');
-  }, [phase, readyToDecide, allowStartupIntro]);
+    el.classList.add('is-exiting');
+    const fadeMs = bootMode === 'static' || reducedMotion || lowPerformance ? FADE_OUT_STATIC_MS : FADE_OUT_ANIMATED_MS;
+    window.setTimeout(() => {
+      document.getElementById('fv-boot-splash')?.remove();
+    }, fadeMs);
+  };
 
+  // Immediately bind skip listeners & hard fail-safe timeout on mount
   useEffect(() => {
-    if (phase !== 'playing') return;
-    const timer = window.setTimeout(() => setPhase('done'), 1000);
-    const onKey = (e: KeyboardEvent) => {
-      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
-      setPhase('done');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [phase]);
+    const el = document.getElementById('fv-boot-splash');
+    if (!el) {
+      dismissedRef.current = true;
+      return;
+    }
+    const bootMode = document.documentElement.getAttribute('data-fv-boot');
+    if (bootMode === 'skip') {
+      dismissSplash(true);
+      return;
+    }
 
-  return (
-    <AnimatePresence>
-      {phase === 'playing' && (
-        <m.div
-          className="fv-startup-intro"
-          data-testid="startup-intro"
-          role="presentation"
-          initial={{opacity: 1}}
-          animate={{opacity: 1}}
-          exit={{opacity: 0, transition: {duration: 0.32, ease: NORDIC_EASE}}}
-          onClick={() => setPhase('done')}
-        >
-          <m.div
-            className="fv-startup-emblem"
-            initial={{opacity: 0, scale: 0.93}}
-            animate={{opacity: 1, scale: 1}}
-            transition={{duration: 0.55, ease: NORDIC_EASE}}
-          >
-            <img src={frostveilCrest} alt="" className="fv-startup-crest" draggable={false} />
-            <div className="fv-startup-glint" aria-hidden="true" />
-            <span className="fv-startup-wordmark">FROSTVEIL</span>
-          </m.div>
-          <span className="fv-startup-hint">{t(lang, 'intro.skipHint')}</span>
-        </m.div>
-      )}
-    </AnimatePresence>
-  );
+    const onClick = () => {
+      if (bootMode !== 'static') dismissSplash(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (bootMode === 'static') return;
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      dismissSplash(false);
+    };
+
+    el.addEventListener('click', onClick);
+    window.addEventListener('keydown', onKeyDown);
+    const failsafeTimer = window.setTimeout(() => dismissSplash(false), FAILSAFE_DISMISS_MS);
+
+    return () => {
+      el.removeEventListener('click', onClick);
+      window.removeEventListener('keydown', onKeyDown);
+      window.clearTimeout(failsafeTimer);
+    };
+  }, []);
+
+  // Localize skip hint once language is resolved (animated mode only)
+  useEffect(() => {
+    const hint = document.getElementById('fv-boot-hint');
+    if (!hint) return;
+    const bootMode = document.documentElement.getAttribute('data-fv-boot');
+    hint.textContent = bootMode === 'animated' && !reducedMotion && !lowPerformance ? t(lang, 'intro.skipHint') : '';
+  }, [lang, reducedMotion, lowPerformance]);
+
+  // Dismiss seamlessly as soon as Dashboard is hydrated (respecting brief reveal from navigation t=0)
+  useEffect(() => {
+    if (!readyToDecide || dismissedRef.current) return;
+    const el = document.getElementById('fv-boot-splash');
+    if (!el) {
+      dismissedRef.current = true;
+      return;
+    }
+    const bootMode = document.documentElement.getAttribute('data-fv-boot');
+    if (bootMode === 'skip') {
+      dismissSplash(true);
+      return;
+    }
+    if (bootMode === 'static' || reducedMotion || lowPerformance) {
+      dismissSplash(false);
+      return;
+    }
+    if (bootMode !== 'animated' && !allowStartupIntro) {
+      dismissSplash(false);
+      return;
+    }
+    const elapsedMs = typeof performance !== 'undefined' ? performance.now() : MIN_ANIMATED_REVEAL_MS;
+    const remainingMs = Math.max(0, Math.round(MIN_ANIMATED_REVEAL_MS - elapsedMs));
+    if (remainingMs <= 0) {
+      dismissSplash(false);
+      return;
+    }
+    const timer = window.setTimeout(() => dismissSplash(false), remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [readyToDecide, allowStartupIntro, reducedMotion, lowPerformance]);
+
+  return null;
 }

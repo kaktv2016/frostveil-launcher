@@ -9,7 +9,6 @@ export interface TrayCallbacks {
   canPlay: () => boolean;
   onShow: () => void;
   onPlay: () => void;
-  onReturnToGame: () => void;
   onQuit: () => void;
 }
 
@@ -51,9 +50,7 @@ export class LauncherTrayController {
         enabled: false,
       },
       {type: 'separator'},
-      running
-        ? {label: t(lang, 'tray.returnToGame'), click: () => this.callbacks.onReturnToGame()}
-        : {label: t(lang, 'tray.play'), enabled: canPlay, click: () => this.callbacks.onPlay()},
+      {label: t(lang, 'tray.play'), enabled: !running && canPlay, click: () => this.callbacks.onPlay()},
       {type: 'separator'},
       {label: t(lang, 'tray.quit'), click: () => void this.requestQuit()},
     ]);

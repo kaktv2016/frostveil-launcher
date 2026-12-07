@@ -149,7 +149,6 @@ export interface LauncherApi {
   closeWindow(): Promise<Dashboard>;
   updateSettings(patch: Partial<Omit<Settings, 'schemaVersion'>>): Promise<Dashboard>;
   selectDiscoveredLibrary(libraryPath: string): Promise<Dashboard>;
-  returnToGame(): Promise<{ok: boolean; message: string}>;
   requestCloseGame(): Promise<{ok: boolean; message: string}>;
   dismissCrashNotice(): Promise<Dashboard>;
   pauseDownload(): Promise<Dashboard>;

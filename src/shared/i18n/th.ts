@@ -29,7 +29,6 @@ export const th = {
   'play.unknown': 'กำลังตรวจสถานะเกม…',
   'play.selectFolder': 'เลือกโฟลเดอร์เกม',
   'play.updating': 'กำลังอัปเดต Launcher…',
-  'play.returnToGame': 'กลับเข้าเกม',
   'play.closeGame': 'ปิดเกม',
   'play.requestClose': 'ขอปิดเกมอย่างปลอดภัย',
   'play.closeConfirmTitle': 'ยืนยันการขอปิดเกมอย่างปลอดภัย',
@@ -344,7 +343,6 @@ export const th = {
   // Tray
   'tray.open': 'เปิด Frostveil Launcher',
   'tray.play': 'เข้าเล่น Skyrim RP',
-  'tray.returnToGame': 'กลับเข้าเกม Skyrim',
   'tray.statusRunning': 'สถานะ: กำลังเล่น Skyrim',
   'tray.statusIdle': 'สถานะ: พร้อมใช้งาน',
   'tray.quit': 'ออกจาก Frostveil Launcher',
@@ -385,7 +383,6 @@ export const th = {
   'action.open-diagnostics': 'ไปที่หน้าวินิจฉัย',
   'action.open-settings': 'ไปที่หน้าตั้งค่า',
   'action.retry': 'ลองอีกครั้ง',
-  'action.return-to-game': 'กลับเข้าเกม',
   'action.open-crash-logs': 'เปิดโฟลเดอร์ Log',
   'action.export-support': 'ส่งออก Support Bundle',
   'action.cancel': 'ยกเลิก',

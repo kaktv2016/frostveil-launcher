@@ -50,7 +50,6 @@ const expectedPreloadKeys = [
   'closeWindow',
   'updateSettings',
   'selectDiscoveredLibrary',
-  'returnToGame',
   'requestCloseGame',
   'dismissCrashNotice',
   'pauseDownload',
@@ -317,7 +316,7 @@ try {
   assert.ok(!alertText.includes('Error invoking remote method'));
   assert.equal(await alertEl.getAttribute('data-error-code'), 'FV-SMOKE-001');
 
-  // Verify GameLifecycle push turns Play CTA into red CLOSE GAME button (opening confirm modal) + shows Return to Game
+  // Verify GameLifecycle push turns Play CTA into red CLOSE GAME button (opening confirm modal) & Return to Game is absent (REMOVED_BY_OWNER)
   await app.evaluate(({BrowserWindow}) => {
     BrowserWindow.getAllWindows()[0].webContents.send('launcher:game-state', {
       revision: 42,
@@ -330,7 +329,6 @@ try {
       exitCode: null,
       managed: true,
       canPlay: false,
-      canReturnToGame: true,
       canRequestClose: true,
       updatedAt: new Date().toISOString(),
     });
@@ -338,7 +336,7 @@ try {
   const closeCta = window.getByTestId('play-cta');
   await expect(closeCta).toBeEnabled();
   await expect(closeCta).toHaveClass(/danger/);
-  await expect(window.getByTestId('return-to-game-btn')).toBeVisible();
+  assert.equal(await window.getByTestId('return-to-game-btn').count(), 0, 'Return to Game button must not be rendered (REMOVED_BY_OWNER)');
   await closeCta.click();
   await expect(window.getByTestId('close-confirm-modal')).toBeVisible();
   await window.keyboard.press('Tab');
@@ -363,7 +361,6 @@ try {
       exitCode: 0,
       managed: false,
       canPlay: true,
-      canReturnToGame: false,
       canRequestClose: false,
       updatedAt: new Date().toISOString(),
     });

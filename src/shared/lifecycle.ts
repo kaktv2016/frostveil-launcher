@@ -38,7 +38,6 @@ export interface GameLifecycleSnapshot {
   exitCode: number | null;
   managed: boolean;
   canPlay: boolean;
-  canReturnToGame: boolean;
   canRequestClose: boolean;
   crashEvidence?: CrashEvidence;
   updatedAt: string;
@@ -169,7 +168,6 @@ export function initialGameLifecycle(): GameLifecycleSnapshot {
     exitCode: null,
     managed: false,
     canPlay: true,
-    canReturnToGame: false,
     canRequestClose: false,
     updatedAt: new Date().toISOString(),
   };

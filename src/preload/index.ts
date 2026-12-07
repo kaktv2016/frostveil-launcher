@@ -29,7 +29,6 @@ const api: LauncherApi = {
   closeWindow: () => call('close-window'),
   updateSettings: (patch: Partial<Omit<Settings, 'schemaVersion'>>) => call('update-settings', patch),
   selectDiscoveredLibrary: (libraryPath: string) => call('select-discovered-library', libraryPath),
-  returnToGame: () => call<{ok: boolean; message: string}>('return-to-game'),
   requestCloseGame: () => call<{ok: boolean; message: string}>('request-close-game'),
   dismissCrashNotice: () => call('dismiss-crash-notice'),
   pauseDownload: () => call('pause-download'),

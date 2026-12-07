@@ -32,7 +32,7 @@ test('error model strips raw Electron IPC prefix, classifies known errors, and p
   const classified = classifyError(raw, 'op-test-1');
   assert.equal(classified.code, 'FV-LAUNCH-001');
   assert.equal(classified.messageKey, 'err.gameRunning');
-  assert.equal(classified.suggestedAction, 'return-to-game');
+  assert.equal(classified.suggestedAction, 'none');
 
   const sigErr = classifyError('Ed25519 signature verification failed for manifest', 'op-sec-1');
   assert.equal(sigErr.code, 'FV-SEC-001');

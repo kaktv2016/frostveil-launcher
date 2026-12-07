@@ -110,7 +110,6 @@ async function start() {
       ? {
           inspector: {listProcesses: async () => []},
           windowController: {
-            focusWindow: async () => ({ok: false, message: 'No real game in fixture smoke'}),
             requestGracefulClose: async () => ({ok: false, message: 'No real game in fixture smoke'}),
           },
           crashLogReader: {findFreshCrashLog: async () => null},
@@ -159,9 +158,16 @@ async function start() {
     onProgress: progress => pushOperationProgress(progress),
   });
   const preDownload = casCoordinator.preDownload;
-  if (!fixture && !smoke) {
-    await casCoordinator.recoverOnStartup().catch(() => {});
-  }
+  // Run crash-recovery & bundled metadata health concurrently with window bootstrap so first paint is never delayed;
+  // mutating/scan operations strictly await startupRecoveryPromise before touching disk.
+  const startupRecoveryPromise =
+    !fixture && !smoke ? casCoordinator.recoverOnStartup().catch(() => {}) : Promise.resolve();
+  const metadataHealthPromise = inspectBundledMetadataHealth(bundledRuntimePolicy)
+    .then(health => {
+      state.metadataHealth = health;
+      return health;
+    })
+    .catch(() => state.metadataHealth);
 
   const state: Dashboard = {
     version: app.getVersion(),
@@ -169,7 +175,9 @@ async function start() {
     scan: null,
     backup: null,
     serverStatus: initialServerStatus(defaultServerEndpoint),
-    metadataHealth: await inspectBundledMetadataHealth(bundledRuntimePolicy),
+    metadataHealth: {
+      runtimeStatus: 'unknown',
+    },
     gameLifecycle: gameLifecycle.getSnapshot(),
     operationProgress: null,
     discoveredLibraries: [],
@@ -293,6 +301,8 @@ async function start() {
   };
 
   const scan = async (skipPackChecks = false) => {
+    await startupRecoveryPromise;
+    await metadataHealthPromise;
     if (!fixture && !mainPlay) {
       try {
         const choices = await discoverSteam(await steamRoots());
@@ -367,6 +377,17 @@ async function start() {
     return state.scan;
   };
 
+  const forcedBoot =
+    !app.isPackaged || smoke ? process.env.FROSTVEIL_FORCE_BOOT_SPLASH?.trim() : undefined;
+  const bootSplashMode: 'animated' | 'static' | 'skip' =
+    forcedBoot === 'animated' || forcedBoot === 'static' || forcedBoot === 'skip'
+      ? forcedBoot
+      : smoke || fixture || startMinimized
+        ? 'skip'
+        : settings.startupAnimation === false || settings.reducedMotion || settings.lowPerformanceMode
+          ? 'static'
+          : 'animated';
+
   const root = path.join(__dirname, 'renderer');
   protocol.handle('app', async request => {
     try {
@@ -375,12 +396,19 @@ async function start() {
       const relative = relativePath(decodeURIComponent(url.pathname.slice(1) || 'index.html'));
       const file = path.join(root, ...relative.split('/'));
       if (!contained(root, file)) return new Response('Forbidden', {status: 403});
+      const csp =
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+      if (relative === 'index.html') {
+        const rawHtml = await fs.readFile(file, 'utf8');
+        const html = rawHtml
+          .replace(/lang="[a-z-]+"/i, `lang="${getLanguage()}"`)
+          .replace(/data-fv-boot="[a-z-]+"/i, `data-fv-boot="${bootSplashMode}"`);
+        const headers = new Headers({'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': csp});
+        return new Response(html, {status: 200, headers});
+      }
       const response = await net.fetch(pathToFileURL(file).href);
       const headers = new Headers(response.headers);
-      headers.set(
-        'Content-Security-Policy',
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
-      );
+      headers.set('Content-Security-Policy', csp);
       return new Response(response.body, {status: response.status, headers});
     } catch {
       return new Response('Not found', {status: 404});
@@ -474,7 +502,7 @@ async function start() {
     height: initialBounds.height,
     minWidth: 980,
     minHeight: 640,
-    show: !startMinimized,
+    show: false,
     frame: false,
     autoHideMenuBar: true,
     backgroundColor: '#06090f',
@@ -490,10 +518,6 @@ async function start() {
     },
   });
   window.setMenuBarVisibility(false);
-  if (initialBounds.maximized && !startMinimized) {
-    window.maximize();
-    state.windowMaximized = true;
-  }
 
   const sendSafe = (channel: string, payload: unknown) => {
     if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
@@ -544,9 +568,6 @@ async function start() {
     onShow: () => tray.restoreFromTray(),
     onPlay: () => {
       tray.restoreFromTray();
-    },
-    onReturnToGame: () => {
-      void gameLifecycle.returnToGame();
     },
     onQuit: () => {
       app.quit();
@@ -783,7 +804,6 @@ async function start() {
     'close-window',
     'update-settings',
     'select-discovered-library',
-    'return-to-game',
     'request-close-game',
     'dismiss-crash-notice',
     'copy-diagnostic-summary',
@@ -800,7 +820,6 @@ async function start() {
     'maximize-window',
     'close-window',
     'update-settings',
-    'return-to-game',
     'request-close-game',
     'dismiss-crash-notice',
     'pause-download',
@@ -883,6 +902,7 @@ async function start() {
   });
   let casOperation: AbortController | undefined;
   const runCasSync = async (mode: 'play' | 'prepare' | 'repair') => {
+    await startupRecoveryPromise;
     if (!settings.directory) throw Error('Select your Skyrim installation first');
     const controller = new AbortController();
     casOperation = controller;
@@ -933,6 +953,7 @@ async function start() {
   });
   handler('inspect-storage', async arg => {
     noArgument(arg);
+    await startupRecoveryPromise;
     state.storage = await inspectStorage(storage, state.storage?.lastCleanup);
   });
   handler('server-status', async arg => {
@@ -941,6 +962,7 @@ async function start() {
   });
   handler('clean-storage', async arg => {
     if (smoke) throw Error('Storage cleanup is disabled in fixture smoke');
+    await startupRecoveryPromise;
     state.storage = await cleanStorageCache(storage, isGameRunningOrUnsafe, arg);
     const cleanup = state.storage.lastCleanup;
     await log(
@@ -1008,10 +1030,6 @@ async function start() {
     modpack.invalidate();
     await scan();
   });
-  rawHandler('return-to-game', async arg => {
-    noArgument(arg);
-    return await gameLifecycle.returnToGame();
-  });
   rawHandler('request-close-game', async arg => {
     noArgument(arg);
     return await gameLifecycle.requestGracefulClose();
@@ -1062,6 +1080,7 @@ async function start() {
   });
   handler('apply-predownload', async arg => {
     noArgument(arg);
+    await startupRecoveryPromise;
     if (!settings.directory) throw Error('Select your Steam Skyrim installation first');
     if (await isGameRunningOrUnsafe()) {
       throw Error('Skyrim or SKSE is currently running; close the game before applying pre-download');
@@ -1325,6 +1344,7 @@ async function start() {
 
   handler('play', async arg => {
     noArgument(arg);
+    await startupRecoveryPromise;
     if (['downloading', 'installing'].includes(updater.snapshot().state)) {
       throw Error('Finish launcher update operation first');
     }
@@ -1373,14 +1393,21 @@ async function start() {
   app.on('second-instance', () => {
     tray.restoreFromTray();
   });
-  window.once('ready-to-show', () => {
-    if (!startMinimized) window.show();
-  });
-  await window.loadURL('app://launcher/index.html');
-  if (!startMinimized) {
+  let windowRevealed = false;
+  const revealWindow = () => {
+    if (windowRevealed || startMinimized || window.isDestroyed()) return;
+    windowRevealed = true;
+    if (initialBounds.maximized) {
+      window.maximize();
+      state.windowMaximized = true;
+    }
     window.show();
     window.focus();
-  }
+  };
+  window.once('ready-to-show', revealWindow);
+  const revealFailsafe = setTimeout(revealWindow, 2500);
+  window.once('closed', () => clearTimeout(revealFailsafe));
+  await window.loadURL('app://launcher/index.html');
   if (!fixture && !smoke) {
     void refreshServerStatus();
     void fetchCommunityFeed(process.env.FROSTVEIL_NEWS_FEED_URL?.trim()).then(feed => {
