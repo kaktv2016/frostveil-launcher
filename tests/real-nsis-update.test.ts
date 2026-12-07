@@ -277,7 +277,7 @@ test('Real Windows NSIS Update: older installed 0.1.5 NSIS build upgrades to sig
   const installedApp=await timed('launch-installed',()=>electron.launch({executablePath:path.join(installDir,'Frostveil Disposable Test.exe'),args:['--launcher-update-test','--launcher-update-test-profile',updateProfile],env,timeout:30000}));
   try{
    const page=await timed('first-window',()=>installedApp.firstWindow());
-   await timed('update-check-available',()=>page.waitForFunction(async()=> (await window.launcher.status()).launcherUpdate?.state==='available',undefined,{timeout:30000}));
+   await timed('update-check-available',()=>until(async()=>{try{return (await page.evaluate(()=>window.launcher.status())).launcherUpdate?.state==='available';}catch{return false;}},'update-check-available'));
    const state=await page.evaluate(()=>window.launcher.status());
    assert.equal(state.version,'0.1.5');assert.equal(state.launcherUpdate?.publisherTrust,'verified');
    assert.equal(state.launcherUpdate?.keyId,keyId);assert.equal(state.launcherUpdate?.canDownload,true);
