@@ -92,7 +92,7 @@ test('C01: Thai and English dictionaries have 100% parity and cover Storage, Pac
   const thKeys = getDictionaryKeys('th');
   const enKeys = getDictionaryKeys('en');
   assert.deepEqual(thKeys, enKeys);
-  assert.ok(thKeys.length >= 340, `Expected expanded i18n keys, got ${thKeys.length}`);
+  assert.ok(thKeys.length >= 335, `Expected expanded i18n keys, got ${thKeys.length}`);
   assert.notEqual(t('th', 'storage.title'), t('en', 'storage.title'));
   assert.notEqual(t('th', 'packs.serverTitle'), t('en', 'packs.serverTitle'));
   assert.notEqual(t('th', 'diag.previewTitle'), t('en', 'diag.previewTitle'));

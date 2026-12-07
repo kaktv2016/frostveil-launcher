@@ -845,6 +845,13 @@ async function start() {
     'cancel-installer-sandbox',
   ]);
 
+  const recoverySensitiveNonBlocking = new Set([
+    'pause-download',
+    'resume-download',
+    'check-predownload',
+    'cancel-predownload',
+  ]);
+
   const rawHandler = <T>(name: string, fn: (arg: unknown) => Promise<T>) =>
     ipcMain.handle('launcher:' + name, async (event, arg) => {
       if (event.sender !== window.webContents || !authorize(event.senderFrame?.url ?? '', event.senderFrame === window.webContents.mainFrame)) {
@@ -856,6 +863,9 @@ async function start() {
       const opId = nextOperationId(name);
       if (nonBlockingActions.has(name)) {
         try {
+          if (recoverySensitiveNonBlocking.has(name)) {
+            await startupRecoveryPromise;
+          }
           return await fn(arg);
         } catch (error) {
           const classified = classifyError(error, opId);
@@ -869,6 +879,7 @@ async function start() {
       }
       busy = true;
       try {
+        await startupRecoveryPromise;
         return await fn(arg);
       } catch (error) {
         const classified = classifyError(error, opId);
@@ -1394,7 +1405,12 @@ async function start() {
     tray.restoreFromTray();
   });
   let windowRevealed = false;
+  let revealFailsafe: ReturnType<typeof setTimeout> | undefined;
   const revealWindow = () => {
+    if (revealFailsafe) {
+      clearTimeout(revealFailsafe);
+      revealFailsafe = undefined;
+    }
     if (windowRevealed || startMinimized || window.isDestroyed()) return;
     windowRevealed = true;
     if (initialBounds.maximized) {
@@ -1405,8 +1421,13 @@ async function start() {
     window.focus();
   };
   window.once('ready-to-show', revealWindow);
-  const revealFailsafe = setTimeout(revealWindow, 2500);
-  window.once('closed', () => clearTimeout(revealFailsafe));
+  revealFailsafe = setTimeout(revealWindow, 2500);
+  window.once('closed', () => {
+    if (revealFailsafe) {
+      clearTimeout(revealFailsafe);
+      revealFailsafe = undefined;
+    }
+  });
   await window.loadURL('app://launcher/index.html');
   if (!fixture && !smoke) {
     void refreshServerStatus();
