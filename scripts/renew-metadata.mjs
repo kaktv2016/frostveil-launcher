@@ -4,6 +4,7 @@ import os from 'node:os';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 
@@ -22,7 +23,11 @@ const defaultKeyPath = path.join(
 );
 
 const args = process.argv.slice(2);
-const mode = args.includes('--renew') ? 'renew' : 'check';
+const mode = args.includes('--renew-pack')
+  ? 'renew-pack'
+  : args.includes('--renew')
+    ? 'renew'
+    : 'check';
 const dryRun = args.includes('--dry-run');
 const skipR2 = args.includes('--skip-r2');
 const flagValue = (name, fallback) => {
@@ -30,15 +35,25 @@ const flagValue = (name, fallback) => {
   return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
 };
 const warnHours = Number(flagValue('--warn-hours', '48'));
-const renewDays = Math.max(1, Math.min(14, Number(flagValue('--days', '7'))));
+const renewDays = Math.max(1, Math.min(7, Number(flagValue('--days', '7'))));
 const keyPath = flagValue('--key', defaultKeyPath);
 
-// Load authenticateRuntimeCohort directly from TypeScript source (single source of truth).
+// Load validators directly from TypeScript source (single source of truth).
 const policyBundle = buildSync({
-  entryPoints: [path.join(repoRoot, 'src/main/runtime/policy.ts')],
+  stdin: {
+    contents: [
+      "export { authenticateRuntimeCohort } from './src/main/runtime/policy';",
+      "export { productionSource, authenticateRelease } from './src/main/distribution/policy';",
+      "export { verifyEnvelope } from './src/main/modpack/trust';",
+      "export { prepareRelease } from './src/main/distribution/prepare';",
+      "export { GitHubDistributionProvider } from './src/main/distribution/github';",
+    ].join('\n'),
+    resolveDir: repoRoot,
+  },
   bundle: true,
   platform: 'node',
   format: 'cjs',
+  packages: 'external',
   write: false,
 });
 const policyModule = { exports: {} };
@@ -48,7 +63,14 @@ new Function('require', 'module', 'exports', policyBundle.outputFiles[0].text)(
   policyModule,
   policyModule.exports,
 );
-const { authenticateRuntimeCohort } = policyModule.exports;
+const {
+  authenticateRuntimeCohort,
+  productionSource,
+  authenticateRelease,
+  verifyEnvelope,
+  prepareRelease,
+  GitHubDistributionProvider,
+} = policyModule.exports;
 
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -205,8 +227,239 @@ async function renewRuntime() {
   console.log('[R2 VERIFIED]', { url: r2RuntimeUrl, sha256: outSha, expiresAt: verified.expiresAt });
 }
 
+async function renewPack() {
+  const repo = 'kaktv2016/frostveil-distribution';
+  const provider = new GitHubDistributionProvider();
+  const keyId = Object.keys(productionSource.keys)[0];
+  const privateKey = crypto.createPrivateKey(await fs.readFile(keyPath, 'utf8'));
+  assert.equal(
+    crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString(),
+    productionSource.keys[keyId].publicKey,
+    'Private key does not match pinned productionSource public key',
+  );
+
+  const prevRelease = await provider.resolve('stable');
+  const prevEnvelope = await provider.envelope(prevRelease);
+  const prevBundle = verifyEnvelope(prevEnvelope, { [keyId]: productionSource.keys[keyId].publicKey }, []);
+  assert.equal(prevBundle.trust, 'AUTHENTICATED', 'Previous pack manifest signature must be valid');
+
+  const prevVer = prevBundle.manifest.packVersion;
+  const parts = prevVer.split('.').map(Number);
+  assert.equal(parts.length, 3, `Unexpected semver packVersion: ${prevVer}`);
+  const nextVer = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+  const nextTag = `pack-v${nextVer}`;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fv-pack-renew-'));
+  try {
+    const contentDir = path.join(tmpDir, 'content');
+    await fs.mkdir(contentDir, { recursive: true });
+    const manifest = structuredClone(prevBundle.manifest);
+    const server = structuredClone(prevBundle.server);
+    const mapping = {};
+    const assetBuffers = new Map();
+
+    for (const f of manifest.files.filter(x => x.package)) {
+      const res = await provider.transport.request('/releases/assets/' + f.package.assetId);
+      assert.equal(res.status, 200, `Failed to fetch asset ${f.package.assetName}: HTTP ${res.status}`);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      assert.equal(bytes.length, f.size, `Size mismatch for ${f.package.assetName}`);
+      assert.equal(sha256(bytes), f.sha256, `SHA-256 mismatch for ${f.package.assetName}`);
+      mapping[f.package.assetName] = f.package.assetName;
+      assetBuffers.set(f.package.assetName, { bytes, size: f.size, sha256: f.sha256 });
+      await fs.writeFile(path.join(contentDir, f.package.assetName), bytes);
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expIso = new Date(nowMs + renewDays * 86_400_000).toISOString();
+    manifest.packVersion = nextVer;
+    manifest.generatedAt = nowIso;
+    manifest.serverProfileVersion = nextVer;
+    manifest.distribution.release.tag = nextTag;
+    server.packVersion = nextVer;
+    server.version = nextVer;
+    server.generatedAt = nowIso;
+    server.expiresAt = expIso;
+    for (const f of manifest.files.filter(x => x.package)) {
+      f.package.tag = nextTag;
+      f.package.packVersion = nextVer;
+    }
+
+    const fileId = f => ({ path: f.path, size: f.size, sha256: f.sha256 });
+    assert.deepEqual(manifest.files.map(fileId), prevBundle.manifest.files.map(fileId));
+    assert.deepEqual(server.plugins, prevBundle.server.plugins);
+    assert.deepEqual(server.archives, prevBundle.server.archives);
+
+    const previewRelease = { ...prevRelease, tag_name: nextTag, draft: false, prerelease: false, published_at: nowIso };
+    const previewPrepared = await prepareRelease(
+      manifest,
+      server,
+      contentDir,
+      mapping,
+      privateKey,
+      productionSource,
+      previewRelease,
+    );
+
+    if (dryRun) {
+      console.log(
+        JSON.stringify(
+          {
+            dryRun: true,
+            previousTag: prevRelease.tag_name,
+            nextTag,
+            nextVersion: nextVer,
+            generatedAt: nowIso,
+            expiresAt: expIso,
+            unchangedPayloads: assetBuffers.size,
+            previewManifestHash: previewPrepared.summary.manifestHash,
+          },
+          null,
+          2,
+        ),
+      );
+      return;
+    }
+
+    // Load GitHub token in memory only (NEVER log or print!)
+    const token = execFileSync('gh', ['auth', 'token'], { encoding: 'utf8', windowsHide: true }).trim();
+    assert.ok(token.length > 0, 'Missing gh auth token');
+    const ghJson = async (urlPath, init = {}) => {
+      const r = await fetch(`https://api.github.com/${urlPath}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'Frostveil-Metadata-Renew',
+          ...(init.headers ?? {}),
+        },
+        signal: AbortSignal.timeout(30000),
+      });
+      const text = await r.text();
+      if (!r.ok) throw new Error(`GitHub API ${urlPath} failed (HTTP ${r.status}): ${text.slice(0, 300)}`);
+      return JSON.parse(text);
+    };
+
+    const me = await ghJson('user');
+    assert.equal(me.login, 'kaktv2016', `Unexpected GitHub user: ${me.login}`);
+    const mainCommit = await ghJson(`repos/${repo}/commits/main`);
+
+    // 1. Create draft release
+    let release = await ghJson(`repos/${repo}/releases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tag_name: nextTag,
+        target_commitish: mainCommit.sha,
+        name: `Frostveil RP Pack ${nextVer} — Signed Compatibility Snapshot Renewal`,
+        draft: true,
+        prerelease: false,
+        body: `Renews the signed Frostveil compatibility snapshot (${prevRelease.tag_name} -> ${nextTag}). All ${assetBuffers.size} payload files and plugin requirements are byte-for-byte unchanged. No world reset or server deployment.`,
+      }),
+    });
+
+    const uploadBase = release.upload_url.replace(/\{[^}]+\}$/, '');
+    const uploadAsset = async (name, bytes, contentType) => {
+      const r = await fetch(`${uploadBase}?name=${encodeURIComponent(name)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': contentType,
+          'Content-Length': String(bytes.length),
+          'User-Agent': 'Frostveil-Metadata-Renew',
+        },
+        body: bytes,
+        signal: AbortSignal.timeout(60000),
+      });
+      const text = await r.text();
+      if (!r.ok) throw new Error(`Upload asset ${name} failed (HTTP ${r.status}): ${text.slice(0, 300)}`);
+      return JSON.parse(text);
+    };
+
+    // 2. Upload all verified payload assets to draft release
+    for (const [name, info] of assetBuffers.entries()) {
+      const uploaded = await uploadAsset(name, info.bytes, 'application/octet-stream');
+      if (uploaded.digest) assert.equal(uploaded.digest, `sha256:${info.sha256}`);
+    }
+
+    // 3. Refresh draft release to bind exact GitHub asset IDs and sign final frostveil-manifest.json
+    release = await ghJson(`repos/${repo}/releases/${release.id}`);
+    const finalManifest = structuredClone(manifest);
+    for (const f of finalManifest.files.filter(x => x.package)) {
+      const asset = release.assets.find(a => a.name === f.package.assetName);
+      assert.ok(asset, `Missing uploaded asset ${f.package.assetName}`);
+      if (asset.digest) assert.equal(asset.digest, `sha256:${f.sha256}`);
+      f.package.assetId = asset.id;
+    }
+
+    const signed = await prepareRelease(
+      finalManifest,
+      server,
+      contentDir,
+      mapping,
+      privateKey,
+      productionSource,
+      { ...release, draft: false, published_at: new Date().toISOString() },
+    );
+    const manifestBytes = Buffer.from(JSON.stringify(signed.envelope), 'utf8');
+    await uploadAsset('frostveil-manifest.json', manifestBytes, 'application/json');
+
+    // 4. Verify complete release before publishing draft -> live
+    release = await ghJson(`repos/${repo}/releases/${release.id}`);
+    authenticateRelease(signed.envelope, productionSource, {
+      ...release,
+      draft: false,
+      published_at: new Date().toISOString(),
+    });
+
+    release = await ghJson(`repos/${repo}/releases/${release.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draft: false }),
+    });
+
+    // 5. End-to-end live readback verification through GitHubDistributionProvider (wait briefly for /releases/latest propagation)
+    let liveRelease = null;
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      const candidate = await provider.resolve('stable');
+      if (candidate.tag_name === nextTag) {
+        liveRelease = candidate;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 1500));
+    }
+    assert.ok(liveRelease && liveRelease.tag_name === nextTag, `Expected live latest tag ${nextTag} after propagation`);
+    const liveEnvelope = await provider.envelope(liveRelease);
+    const verified = authenticateRelease(liveEnvelope, productionSource, liveRelease);
+    assert.equal(verified.manifestHash, signed.summary.manifestHash);
+
+    console.log(
+      JSON.stringify(
+        {
+          status: 'PACK_RENEWED_AND_VERIFIED',
+          url: release.html_url,
+          previousTag: prevRelease.tag_name,
+          tag: liveRelease.tag_name,
+          version: verified.manifest.packVersion,
+          expiresAt: verified.server.expiresAt,
+          manifestHash: verified.manifestHash,
+          unchangedPayloads: assetBuffers.size,
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 if (mode === 'renew') {
   await renewRuntime();
+} else if (mode === 'renew-pack') {
+  await renewPack();
 } else {
   await inspectAll();
 }
