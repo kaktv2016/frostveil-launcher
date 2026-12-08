@@ -1,0 +1,110 @@
+# Frostveil Scheduled Signed Metadata Renewal Workflow Template (M0)
+# Copy to .github/workflows/metadata-renewal.yml ONLY after Owner provisions
+# the protected 'metadata-renewal' environment secrets and authorizes activation.
+
+name: Frostveil Metadata Renewal
+
+on:
+  schedule:
+    # Run every 3 days at 10:00 UTC (17:00 Asia/Bangkok), safely ahead of the 7-day v0.2.0 cap
+    - cron: '0 10 */3 * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry-run only (verify without publishing)'
+        required: true
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+      force_renew_cas:
+        description: 'Force CAS manifest expiry renewal (90d, zero blob re-uploads)'
+        required: true
+        default: 'false'
+        type: choice
+        options: ['true', 'false']
+
+concurrency:
+  group: frostveil-metadata-renewal
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-renew:
+    runs-on: windows-latest
+    environment: metadata-renewal
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Launcher repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install locked dependencies and pinned R2 upload client
+        run: |
+          npm ci
+          npm install --no-save @aws-sdk/client-s3@3.750.0
+
+      - name: Read-only remote metadata expiry check
+        id: check
+        shell: pwsh
+        run: |
+          $raw = node scripts/renew-metadata.mjs --check --remote-only --warn-hours 96 --cas-warn-hours 336
+          $code = $LASTEXITCODE
+          $raw | Write-Host
+          if ($code -eq 1) { exit 1 }
+          $jsonLines = $raw | Where-Object { $_ -notmatch '^\[METADATA ' }
+          $parsed = ($jsonLines -join "`n") | ConvertFrom-Json
+          echo "exit_code=$code" >> $env:GITHUB_OUTPUT
+          echo "renew_runtime=$($parsed.needsRenewal.runtime.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          echo "renew_pack=$($parsed.needsRenewal.pack.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          echo "renew_cas=$($parsed.needsRenewal.cas.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Renew Runtime Policy (7d v0.2.0-compatible)
+        if: steps.check.outputs.renew_runtime == 'true' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_R2_ACCOUNT_ID: ${{ secrets.FROSTVEIL_R2_ACCOUNT_ID }}
+          FROSTVEIL_R2_BUCKET: ${{ secrets.FROSTVEIL_R2_BUCKET }}
+          FROSTVEIL_R2_ACCESS_KEY_ID: ${{ secrets.FROSTVEIL_R2_ACCESS_KEY_ID }}
+          FROSTVEIL_R2_SECRET_ACCESS_KEY: ${{ secrets.FROSTVEIL_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew', '--days', '7')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          node @argsList
+
+      - name: Renew Distribution Pack (7d v0.2.0-compatible, semver patch bump)
+        if: steps.check.outputs.renew_pack == 'true' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_DIST_GH_TOKEN: ${{ secrets.FROSTVEIL_DIST_GH_TOKEN }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew-pack', '--days', '7')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          node @argsList
+
+      - name: Renew CAS Manifest Expiry (90d, zero blob re-uploads)
+        if: steps.check.outputs.renew_cas == 'true' || inputs.force_renew_cas == 'true'
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_R2_ACCOUNT_ID: ${{ secrets.FROSTVEIL_R2_ACCOUNT_ID }}
+          FROSTVEIL_R2_BUCKET: ${{ secrets.FROSTVEIL_R2_BUCKET }}
+          FROSTVEIL_R2_ACCESS_KEY_ID: ${{ secrets.FROSTVEIL_R2_ACCESS_KEY_ID }}
+          FROSTVEIL_R2_SECRET_ACCESS_KEY: ${{ secrets.FROSTVEIL_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew-cas', '--days', '90')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          node @argsList
+
+      - name: Final remote readback verification
+        if: inputs.dry_run != 'true'
+        run: node scripts/renew-metadata.mjs --check --remote-only --warn-hours 72 --cas-warn-hours 336

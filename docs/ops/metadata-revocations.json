@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-08T13:55:00.000Z",
+  "revokedKeyIds": [],
+  "revokedReleaseIds": [],
+  "revokedPackVersions": [],
+  "notes": "Authoritative denylist checked by scripts/renew-metadata.mjs before signing or publishing any renewed metadata. Add compromised keyIds, CAS releaseIds, or pack versions here to block automatic renewal fail-closed."
+}
