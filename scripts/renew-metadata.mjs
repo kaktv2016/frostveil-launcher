@@ -536,7 +536,7 @@ async function fetchRemoteRuntimeBytes() {
   return Buffer.from(await res.arrayBuffer());
 }
 
-async function renewRuntime(r2Store) {
+async function renewRuntime(r2Store, remoteLease) {
   const revocations = await loadEffectiveRevocations();
   const localBytes = await fs.readFile(runtimeLocalPath);
   const privateKey = await loadSigningPrivateKey();
@@ -546,6 +546,7 @@ async function renewRuntime(r2Store) {
     fetchRemoteBytes: skipR2 ? null : fetchRemoteRuntimeBytes,
     putRemoteObject: skipR2 ? null : (key, bytes, opts) => r2Store.put(key, bytes, opts),
     writeLocalBytes: (bytes) => durableWriteJson(runtimeLocalPath, bytes),
+    assertLeaseHeld: remoteLease ? () => remoteLease.assertHeld() : null,
     privateKey,
     renewDays: requestedDays,
     warnHours,
@@ -560,7 +561,7 @@ async function renewRuntime(r2Store) {
   console.log(JSON.stringify(result, null, 2));
 }
 
-async function renewPack() {
+async function renewPack(remoteLease) {
   if (skipR2 && !dryRun) {
     throw new Error('--skip-r2 is unsupported for live --renew-pack (cross-runner R2 lease required)');
   }
@@ -736,6 +737,7 @@ async function renewPack() {
 
     // Idempotent recovery: clean up any orphaned DRAFT for nextTag from an interrupted prior run;
     // fail closed on REMOTE_STATE_DRIFT if nextTag is already published.
+    if (remoteLease) await remoteLease.assertHeld();
     const recentReleases = await ghJson(`repos/${repo}/releases?per_page=10`);
     await reconcilePackDraftReleases({
       recentReleases,
@@ -814,7 +816,8 @@ async function renewPack() {
       published_at: new Date().toISOString(),
     });
 
-    // Final pre-publish remote state verification before exposing draft to players
+    // Final pre-publish remote state & distributed lease verification before exposing draft to players
+    if (remoteLease) await remoteLease.assertHeld();
     const latestBeforePublish = await provider.resolve('stable');
     if (latestBeforePublish.tag_name !== prevRelease.tag_name) {
       throw new Error(
@@ -892,7 +895,7 @@ async function fetchCasSurfaceFromR2Store(r2Store, pointerFileName) {
   };
 }
 
-async function renewCas(r2Store) {
+async function renewCas(r2Store, remoteLease) {
   if (skipR2 && !dryRun) {
     throw new Error('--skip-r2 is unsupported for live --renew-cas (use --dry-run to test without R2 upload)');
   }
@@ -904,6 +907,7 @@ async function renewCas(r2Store) {
     // On live runs, read authoritative pointer & strong S3 ETag directly from R2 S3 API (avoids CDN weak W/"..." ETag 412s)
     fetchCurrentCas: () => (dryRun ? fetchCasSurface(casPointerName) : fetchCasSurfaceFromR2Store(r2Store, casPointerName)),
     putRemoteObject: dryRun ? null : (key, bytes, opts) => r2Store.put(key, bytes, opts),
+    assertLeaseHeld: remoteLease ? () => remoteLease.assertHeld() : null,
     fetchReadbackBytes: async (_key, relPath) => {
       const url = relPath.startsWith('manifests/')
         ? resolveSafeCasManifestUrl(r2CasBaseUrl, relPath)
@@ -953,11 +957,11 @@ if (mode === 'check') {
       });
     }
     if (mode === 'renew') {
-      await renewRuntime(r2Store);
+      await renewRuntime(r2Store, remoteLease);
     } else if (mode === 'renew-pack') {
-      await renewPack();
+      await renewPack(remoteLease);
     } else if (mode === 'renew-cas') {
-      await renewCas(r2Store);
+      await renewCas(r2Store, remoteLease);
     }
   } finally {
     await remoteLease?.release();

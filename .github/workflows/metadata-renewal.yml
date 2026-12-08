@@ -1,0 +1,145 @@
+# Frostveil Signed Metadata Renewal Workflow (M0 — Phase 1: Manual Dispatch Only)
+#
+# Per Scoped Owner Approval (Steps 7 & 13):
+# - Currently configured for MANUAL `workflow_dispatch` ONLY (zero automatic `schedule:` yet).
+# - Enable `schedule: - cron: '17 */6 * * *'` ONLY in Step 13 after Owner confirms
+#   the real packaged Launcher v0.2.0 Manual Smoke Test passes.
+# - Runs in Protected Environment `metadata-renewal` (Required reviewers: OFF, Selected branches: `main` ONLY).
+# - Uses ONLY Modpack Publisher Signing Key (`frostveil-modpack-publisher-20261016`); NEVER Launcher Update Key.
+
+name: Frostveil Metadata Renewal
+
+on:
+  # Step 13 (uncomment ONLY after Owner Manual Smoke Test passes):
+  # schedule:
+  #   - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry-run only (verify without publishing or mutating state)'
+        required: true
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+      force_renew:
+        description: 'Force renewal even if above threshold (96h runtime/pack, 336h CAS)'
+        required: true
+        default: 'false'
+        type: choice
+        options: ['true', 'false']
+
+concurrency:
+  group: frostveil-metadata-renewal
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-renew:
+    runs-on: windows-latest
+    environment: metadata-renewal
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Launcher repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24.11.1 (Pinned)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.1'
+          cache: 'npm'
+
+      - name: Install locked dependencies and pinned R2 client
+        run: |
+          npm ci
+          npm install --no-save @aws-sdk/client-s3@3.750.0
+
+      - name: Read-only 5-class remote metadata health check (96h runtime/pack, 336h CAS)
+        id: check
+        shell: pwsh
+        run: |
+          $raw = node scripts/renew-metadata.mjs --check --remote-only --warn-hours 96 --cas-warn-hours 336
+          $code = $LASTEXITCODE
+          $raw | Write-Host
+          if ($code -eq 1) { exit 1 }
+          $jsonLines = $raw | Where-Object { $_ -notmatch '^\[METADATA ' }
+          $parsed = ($jsonLines -join "`n") | ConvertFrom-Json
+          echo "exit_code=$code" >> $env:GITHUB_OUTPUT
+          echo "renew_runtime=$($parsed.needsRenewal.runtime.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          echo "renew_pack=$($parsed.needsRenewal.pack.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          echo "renew_cas=$($parsed.needsRenewal.cas.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Renew Runtime Policy (strict 7d v0.2.0-compatible TTL)
+        if: steps.check.outputs.renew_runtime == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_renew == 'true')
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_R2_ACCOUNT_ID: ${{ secrets.FROSTVEIL_R2_ACCOUNT_ID }}
+          FROSTVEIL_R2_BUCKET: ${{ secrets.FROSTVEIL_R2_BUCKET }}
+          FROSTVEIL_R2_ACCESS_KEY_ID: ${{ secrets.FROSTVEIL_R2_ACCESS_KEY_ID }}
+          FROSTVEIL_R2_SECRET_ACCESS_KEY: ${{ secrets.FROSTVEIL_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew', '--days', '7', '--warn-hours', '96')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          if ('${{ inputs.force_renew }}' -eq 'true') { $argsList += '--force' }
+          node @argsList
+
+      - name: Renew Distribution Pack (strict 7d v0.2.0-compatible TTL, patch bump, cross-runner R2 lease)
+        if: steps.check.outputs.renew_pack == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_renew == 'true')
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_DIST_GH_TOKEN: ${{ secrets.FROSTVEIL_DIST_GH_TOKEN }}
+          FROSTVEIL_R2_ACCOUNT_ID: ${{ secrets.FROSTVEIL_R2_ACCOUNT_ID }}
+          FROSTVEIL_R2_BUCKET: ${{ secrets.FROSTVEIL_R2_BUCKET }}
+          FROSTVEIL_R2_ACCESS_KEY_ID: ${{ secrets.FROSTVEIL_R2_ACCESS_KEY_ID }}
+          FROSTVEIL_R2_SECRET_ACCESS_KEY: ${{ secrets.FROSTVEIL_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew-pack', '--days', '7', '--warn-hours', '96')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          if ('${{ inputs.force_renew }}' -eq 'true') { $argsList += '--force' }
+          node @argsList
+
+      - name: Renew CAS Manifest Expiry (90d TTL, zero blob re-uploads, cross-runner R2 lease)
+        if: steps.check.outputs.renew_cas == 'true'
+        shell: pwsh
+        env:
+          FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM: ${{ secrets.FROSTVEIL_PUBLISHER_PRIVATE_KEY_PEM }}
+          FROSTVEIL_R2_ACCOUNT_ID: ${{ secrets.FROSTVEIL_R2_ACCOUNT_ID }}
+          FROSTVEIL_R2_BUCKET: ${{ secrets.FROSTVEIL_R2_BUCKET }}
+          FROSTVEIL_R2_ACCESS_KEY_ID: ${{ secrets.FROSTVEIL_R2_ACCESS_KEY_ID }}
+          FROSTVEIL_R2_SECRET_ACCESS_KEY: ${{ secrets.FROSTVEIL_R2_SECRET_ACCESS_KEY }}
+        run: |
+          $argsList = @('scripts/renew-metadata.mjs', '--renew-cas', '--days', '90', '--cas-warn-hours', '336')
+          if ('${{ inputs.dry_run }}' -eq 'true') { $argsList += '--dry-run' }
+          node @argsList
+
+      - name: Final 5-class remote readback verification
+        if: inputs.dry_run != 'true'
+        run: node scripts/renew-metadata.mjs --check --remote-only --warn-hours 96 --cas-warn-hours 336
+
+      - name: Failure Alert & Step Summary (Zero Secrets)
+        if: failure()
+        shell: pwsh
+        env:
+          FROSTVEIL_ALERT_WEBHOOK_URL: ${{ secrets.FROSTVEIL_ALERT_WEBHOOK_URL }}
+        run: |
+          $runUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+          $summary = @(
+            "## Frostveil Metadata Renewal FAILED"
+            "- **Event:** $($env:GITHUB_EVENT_NAME)"
+            "- **Branch:** $($env:GITHUB_REF_NAME)"
+            "- **Run:** $runUrl"
+            '- **Action Required:** Inspect job logs, run `npm run check:metadata` locally, and verify no metadata is within <= 72h missed-run danger window.'
+          ) -join "`n"
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          if ($env:FROSTVEIL_ALERT_WEBHOOK_URL) {
+            $payload = @{ content = "[Frostveil M0 Alert] Metadata renewal workflow FAILED on $($env:GITHUB_REF_NAME) ($($env:GITHUB_EVENT_NAME)): $runUrl" } | ConvertTo-Json -Compress
+            try {
+              Invoke-RestMethod -Method Post -Uri $env:FROSTVEIL_ALERT_WEBHOOK_URL -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+            } catch {
+              Write-Warning "Optional alert webhook delivery failed (workflow failure remains visible in GitHub Actions notifications)."
+            }
+          }

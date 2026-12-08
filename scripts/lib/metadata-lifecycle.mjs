@@ -847,6 +847,30 @@ export async function acquireRemoteRenewalLease({
     ownerToken,
     runnerId,
     etag: acquiredEtag,
+    async assertHeld() {
+      if (released) {
+        throw new Error(`LEASE_LOST: remote renewal lease at ${key} was already released`);
+      }
+      const current = await store.get(key);
+      if (!current) {
+        throw new Error(`LEASE_LOST: remote renewal lease at ${key} no longer exists`);
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(current.body.toString('utf8'));
+      } catch {
+        throw new Error(`LEASE_LOST: remote renewal lease at ${key} is unreadable`);
+      }
+      if (parsed?.token !== ownerToken) {
+        throw new Error(
+          `LEASE_LOST: remote renewal lease at ${key} is now owned by runner="${String(parsed?.runnerId ?? 'unknown')}"`,
+        );
+      }
+      if (typeof parsed?.expiresAtMs !== 'number' || parsed.expiresAtMs <= nowFn()) {
+        throw new Error(`LEASE_LOST: remote renewal lease at ${key} expired at ${String(parsed?.expiresAt ?? 'unknown')}`);
+      }
+      return true;
+    },
     async release() {
       if (released) return;
       released = true;
@@ -957,6 +981,7 @@ export async function executeRuntimeRenewalWorkflow({
   fetchRemoteBytes,
   putRemoteObject,
   writeLocalBytes,
+  assertLeaseHeld,
   privateKey,
   renewDays = 7,
   warnHours = METADATA_POLICY_BOUNDS.defaultRuntimePackWarnHours,
@@ -1027,6 +1052,7 @@ export async function executeRuntimeRenewalWorkflow({
 
   const putKeys = [];
   if (!skipR2) {
+    if (assertLeaseHeld) await assertLeaseHeld();
     // Re-check remote state right before publish to detect concurrent drift
     if (fetchRemoteBytes && observedRemoteSha !== null) {
       const latestBeforePut = await fetchRemoteBytes();
@@ -1037,6 +1063,7 @@ export async function executeRuntimeRenewalWorkflow({
         );
       }
     }
+    if (assertLeaseHeld) await assertLeaseHeld();
     await putRemoteObject('runtime/steam-1170.json', renewed.bytes, {
       contentType: 'application/json',
       cacheControl: 'no-cache',
@@ -1081,6 +1108,7 @@ export async function executeCasRenewalWorkflow({
   fetchCurrentCas,
   putRemoteObject,
   fetchReadbackBytes,
+  assertLeaseHeld,
   privateKey,
   renewDays,
   warnHours = METADATA_POLICY_BOUNDS.defaultCasWarnHours,
@@ -1200,6 +1228,7 @@ export async function executeCasRenewalWorkflow({
     if (key.startsWith('cas/blobs/') || key.includes('/blobs/')) {
       throw new Error(`POLICY_VIOLATION: CAS metadata renewal attempted forbidden blob upload: ${key}`);
     }
+    if (assertLeaseHeld) await assertLeaseHeld();
     await putRemoteObject(key, bytes, opts);
     putKeys.push(key);
   };

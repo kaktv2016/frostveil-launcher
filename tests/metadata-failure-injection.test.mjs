@@ -676,3 +676,134 @@ test('M0-Item3/4/8: Runtime network failure, readback corruption, remote drift, 
     await fs.rm(tmp, { recursive: true, force: true });
   }
 });
+
+test('M0-P1: Runner that loses distributed lease CANNOT continue publishing Runtime or CAS (fail-closed LEASE_LOST, 0 PUTs)', async () => {
+  const kp = makeKeypair();
+  const baseNow = Date.now() - 20 * 60_000;
+  let clock = baseNow;
+  const store = makeSimulatedR2Store();
+
+  // Seed expiring runtime (48h) and expiring CAS (100h)
+  const rtBytes = makeRuntimeBytes(kp, {
+    createdAt: new Date(baseNow - 5 * 86_400_000).toISOString(),
+    expiresAt: new Date(baseNow + 48 * 3_600_000).toISOString(),
+  });
+  const casPair = makeCasPair(kp, {
+    createdAt: new Date(baseNow - 20 * 86_400_000).toISOString(),
+    expiresAt: new Date(baseNow + 100 * 3_600_000).toISOString(),
+  });
+  await store.put('runtime/steam-1170.json', rtBytes);
+  await store.put(`cas/${casPair.manifestRelPath}`, casPair.manifestBytes);
+  await store.put('cas/latest.json', casPair.pointerBytes);
+
+  // Runner A acquires lease, then stalls past lease TTL; Runner B takes over the lease
+  const leaseA = await acquireRemoteRenewalLease({
+    store,
+    key: REMOTE_LOCK_KEY,
+    runnerId: 'local:stalled-runner-A:100',
+    mode: 'renew',
+    leaseTtlMs: 15 * 60_000,
+    nowMs: clock,
+    nowFn: () => clock,
+  });
+  clock = baseNow + 16 * 60_000;
+  const leaseB = await acquireRemoteRenewalLease({
+    store,
+    key: REMOTE_LOCK_KEY,
+    runnerId: 'github-actions:active-runner-B:200',
+    mode: 'renew',
+    leaseTtlMs: 15 * 60_000,
+    nowMs: clock,
+    nowFn: () => clock,
+  });
+
+  // Runner A wakes up and attempts to publish Runtime -> MUST abort with LEASE_LOST and 0 PUTs
+  store.putCalls.length = 0;
+  await assert.rejects(
+    () =>
+      executeRuntimeRenewalWorkflow({
+        localBytes: rtBytes,
+        fetchRemoteBytes: async () => (await store.get('runtime/steam-1170.json')).body,
+        putRemoteObject: (k, b, o) => store.put(k, b, o),
+        assertLeaseHeld: () => leaseA.assertHeld(),
+        privateKey: kp.privateKey,
+        renewDays: 7,
+        warnHours: 96,
+        nowMs: clock,
+        trustKeys: kp.runtimeTrustKeys,
+        validateRuntime: (env) => authenticateRuntimeCohort(env, kp.runtimeTrustKeys, { fixture: true }),
+      }),
+    /LEASE_LOST/,
+  );
+  assert.equal(store.putCalls.length, 0, 'Lost-lease runner MUST emit 0 Runtime PUTs');
+
+  // Runner A attempts to publish CAS -> MUST abort with LEASE_LOST and 0 PUTs
+  await assert.rejects(
+    () =>
+      executeCasRenewalWorkflow({
+        fetchCurrentCas: async () => {
+          const ptr = await store.get('cas/latest.json');
+          const pointer = JSON.parse(ptr.body.toString('utf8'));
+          const man = await store.get(`cas/${pointer.manifestPath}`);
+          return { ok: true, pointer, pointerEtag: ptr.etag, envelope: JSON.parse(man.body.toString('utf8')), manifestBytes: man.body };
+        },
+        putRemoteObject: (k, b, o) => store.put(k, b, o),
+        fetchReadbackBytes: async (k) => (await store.get(k)).body,
+        assertLeaseHeld: () => leaseA.assertHeld(),
+        privateKey: kp.privateKey,
+        renewDays: 90,
+        warnHours: 336,
+        nowMs: clock,
+        trustKeys: kp.casTrustKeys,
+        validateCas: (env, opts) => verifyCasManifest(env, { trustKeys: kp.casTrustKeys, expectedChannel: 'stable', ...(opts ?? {}) }),
+      }),
+    /LEASE_LOST/,
+  );
+  assert.equal(store.putCalls.length, 0, 'Lost-lease runner MUST emit 0 CAS PUTs');
+  await leaseB.release();
+});
+
+test('M0-P1: Scheduled renewal cleanly recovers when local Git assets/runtime-1170.json is 30d expired and diverged from remote R2', async () => {
+  const kp = makeKeypair();
+  const nowMs = Date.now();
+  const store = makeSimulatedR2Store();
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fv-m0-stale-local-'));
+  const localFile = path.join(tmp, 'runtime-1170.json');
+
+  try {
+    // Local file committed in Git is 30 DAYS EXPIRED (old timestamp & hash)
+    const veryOldLocalBytes = makeRuntimeBytes(kp, {
+      createdAt: new Date(nowMs - 37 * 86_400_000).toISOString(),
+      expiresAt: new Date(nowMs - 30 * 86_400_000).toISOString(),
+    });
+    await fs.writeFile(localFile, veryOldLocalBytes);
+
+    // Live remote R2 was renewed previously and now has 60h remaining (<= 96h -> due for scheduled renewal)
+    const remoteDueBytes = makeRuntimeBytes(kp, {
+      createdAt: new Date(nowMs - 108 * 3_600_000).toISOString(),
+      expiresAt: new Date(nowMs + 60 * 3_600_000).toISOString(),
+    });
+    await store.put('runtime/steam-1170.json', remoteDueBytes);
+    store.putCalls.length = 0;
+
+    const res = await executeRuntimeRenewalWorkflow({
+      localBytes: await fs.readFile(localFile),
+      fetchRemoteBytes: async () => (await store.get('runtime/steam-1170.json')).body,
+      putRemoteObject: (k, b, o) => store.put(k, b, o),
+      writeLocalBytes: (b) => durableWriteJson(localFile, b),
+      privateKey: kp.privateKey,
+      renewDays: 7,
+      warnHours: 96,
+      nowMs,
+      trustKeys: kp.runtimeTrustKeys,
+      validateRuntime: (env) => authenticateRuntimeCohort(env, kp.runtimeTrustKeys, { fixture: true }),
+    });
+
+    assert.equal(res.status, 'RUNTIME_RENEWED_AND_VERIFIED');
+    assert.equal(res.putRequests.total, 1);
+    assert.equal(sha256Hex(await fs.readFile(localFile)), res.sha256);
+    assert.equal(sha256Hex((await store.get('runtime/steam-1170.json')).body), res.sha256);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});

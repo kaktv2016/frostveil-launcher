@@ -1,0 +1,74 @@
+# Frostveil Independent Read-Only Metadata Watchdog (M0 — Separated From Renewal Workflow)
+#
+# Purpose:
+# - Completely decoupled from `metadata-renewal.yml` and from the `metadata-renewal` environment.
+# - Uses ZERO signing keys, ZERO R2 write credentials, and ZERO GitHub release write tokens.
+# - Detects missed scheduled renewals (Runtime/Pack <= 72h proves >= 4 missed 6h renewal runs;
+#   CAS <= 300h proves missed 336h window) and hard verification/revocation/HTTP failures.
+
+name: Frostveil Metadata Watchdog
+
+on:
+  schedule:
+    # Offset by +30m from renewal (:17 -> :47) every 6 hours on default branch (`main`)
+    - cron: '47 */6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: frostveil-metadata-watchdog
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watchdog:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout Launcher repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24.11.1 (Pinned)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.1'
+          cache: 'npm'
+
+      - name: Install locked dependencies (read-only)
+        run: npm ci
+
+      - name: Independent 5-class missed-run watchdog check (72h runtime/pack, 300h CAS)
+        shell: pwsh
+        run: |
+          $raw = node scripts/renew-metadata.mjs --check --remote-only --warn-hours 72 --cas-warn-hours 300
+          $code = $LASTEXITCODE
+          $raw | Write-Host
+          if ($code -ne 0) {
+            Write-Error "Watchdog alert: metadata health check exited with code $code (<= 72h missed-run threshold or hard failure)."
+            exit $code
+          }
+
+      - name: Watchdog Failure Alert & Step Summary (Zero Secrets)
+        if: failure()
+        shell: pwsh
+        env:
+          FROSTVEIL_ALERT_WEBHOOK_URL: ${{ secrets.FROSTVEIL_ALERT_WEBHOOK_URL }}
+        run: |
+          $runUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+          $summary = @(
+            "## Frostveil Metadata WATCHDOG ALERT"
+            "- **Branch:** $($env:GITHUB_REF_NAME)"
+            "- **Run:** $runUrl"
+            '- **Condition:** One or more signed metadata classes dropped to `<= 72h` (Runtime/Pack) or `<= 300h` (CAS), or failed cryptographic verification.'
+            '- **Action Required:** Check `Frostveil Metadata Renewal` runs immediately and run `npm run check:metadata`.'
+          ) -join "`n"
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          if ($env:FROSTVEIL_ALERT_WEBHOOK_URL) {
+            $payload = @{ content = "[Frostveil M0 WATCHDOG] Missed renewal or verification alert on $($env:GITHUB_REF_NAME): $runUrl" } | ConvertTo-Json -Compress
+            try {
+              Invoke-RestMethod -Method Post -Uri $env:FROSTVEIL_ALERT_WEBHOOK_URL -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+            } catch {
+              Write-Warning "Optional alert webhook delivery failed."
+            }
+          }
