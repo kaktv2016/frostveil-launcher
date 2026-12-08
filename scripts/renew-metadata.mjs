@@ -8,19 +8,25 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildSync } from 'esbuild';
 import {
+  acquireRemoteRenewalLease,
   acquireRenewalLock,
   assertAuthorizedForRenewal,
-  buildRenewedCasManifest,
-  buildRenewedRuntimeEnvelope,
   bumpPatchSemver,
+  casContentFingerprint,
   durableWriteJson,
+  executeCasRenewalWorkflow,
+  executeRuntimeRenewalWorkflow,
   formatExpiryStatus,
   loadRevocationPolicy,
   METADATA_POLICY_BOUNDS,
+  packContentFingerprint,
+  reconcilePackDraftReleases,
+  REMOTE_LOCK_KEY,
   resolveSafeCasManifestUrl,
+  runtimeContentFingerprint,
   sha256Hex,
+  summarizeFiveClassHealth,
   validateCasPointerName,
-  verifyPublishedReadback,
   verifyRuntimeEnvelopeSignature,
 } from './lib/metadata-lifecycle.mjs';
 
@@ -53,6 +59,7 @@ const mode = args.includes('--renew-cas')
 const dryRun = args.includes('--dry-run');
 const skipR2 = args.includes('--skip-r2');
 const remoteOnly = args.includes('--remote-only');
+const forceRenew = args.includes('--force');
 const flagValue = (name, fallback) => {
   const idx = args.indexOf(name);
   return idx >= 0 && args[idx + 1] ? args[idx + 1] : fallback;
@@ -67,8 +74,15 @@ const flagList = (name) => {
   return out;
 };
 
-const warnHours = Number(flagValue('--warn-hours', '48'));
-const casWarnHours = Number(flagValue('--cas-warn-hours', '336')); // 14 days default warning for CAS
+// Owner M0 policy defaults: Runtime/Pack renew at <= 96h, CAS renew at <= 336h (14d)
+const warnHours = Number(flagValue('--warn-hours', String(METADATA_POLICY_BOUNDS.defaultRuntimePackWarnHours)));
+const casWarnHours = Number(flagValue('--cas-warn-hours', String(METADATA_POLICY_BOUNDS.defaultCasWarnHours)));
+if (!Number.isFinite(warnHours) || warnHours <= 0) {
+  throw new Error(`Invalid --warn-hours value: must be a positive number`);
+}
+if (!Number.isFinite(casWarnHours) || casWarnHours <= 0) {
+  throw new Error(`Invalid --cas-warn-hours value: must be a positive number`);
+}
 const hasExplicitDays = args.includes('--days');
 const requestedDays = hasExplicitDays ? Number(flagValue('--days', '7')) : mode === 'renew-cas' ? undefined : 7;
 const keyPath = flagValue('--key', defaultKeyPath);
@@ -87,6 +101,7 @@ const policyBundle = buildSync({
       "export { GitHubDistributionProvider } from './src/main/distribution/github';",
       "export { verifyCasManifest } from './src/main/cas/manifest';",
       "export { PRODUCTION_CAS_CONFIG } from './src/main/cas/distribution-config';",
+      "export { authenticateLauncherUpdate, productionLauncherUpdateSource, LAUNCHER_MANIFEST_ASSET, LAUNCHER_UPDATE_API } from './src/main/update-integrity';",
     ].join('\n'),
     resolveDir: repoRoot,
   },
@@ -112,6 +127,10 @@ const {
   GitHubDistributionProvider,
   verifyCasManifest,
   PRODUCTION_CAS_CONFIG,
+  authenticateLauncherUpdate,
+  productionLauncherUpdateSource,
+  LAUNCHER_MANIFEST_ASSET,
+  LAUNCHER_UPDATE_API,
 } = policyModule.exports;
 
 const sha256 = sha256Hex;
@@ -141,49 +160,89 @@ function resolveAwsS3Module() {
   );
 }
 
-async function createR2Client() {
-  const { S3Client, PutObjectCommand } = resolveAwsS3Module();
+async function createR2StoreAdapter() {
+  const { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } = resolveAwsS3Module();
 
   const envAccount = process.env.FROSTVEIL_R2_ACCOUNT_ID?.trim();
   const envBucket = process.env.FROSTVEIL_R2_BUCKET?.trim();
   const envAccess = process.env.FROSTVEIL_R2_ACCESS_KEY_ID?.trim();
   const envSecret = process.env.FROSTVEIL_R2_SECRET_ACCESS_KEY?.trim();
 
+  let bucketName;
+  let s3;
   if (envAccount && envBucket && envAccess && envSecret) {
-    return {
-      PutObjectCommand,
-      bucketName: envBucket,
-      s3: new S3Client({
-        region: 'auto',
-        endpoint: `https://${envAccount}.r2.cloudflarestorage.com`,
-        credentials: { accessKeyId: envAccess, secretAccessKey: envSecret },
-      }),
+    bucketName = envBucket;
+    s3 = new S3Client({
+      region: 'auto',
+      endpoint: `https://${envAccount}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId: envAccess, secretAccessKey: envSecret },
+    });
+  } else {
+    const r2SrcPath = path.join(workspaceRoot, 'scripts', 'upload-to-r2.mjs');
+    const r2Src = await fs.readFile(r2SrcPath, 'utf8');
+    const setting = (name) => {
+      const match = r2Src.match(new RegExp(`const ${name} = ['"]([^'"]+)['"]`));
+      assert.ok(match, `Missing R2 setting ${name} in env or ${r2SrcPath}`);
+      return match[1];
     };
-  }
-
-  const r2SrcPath = path.join(workspaceRoot, 'scripts', 'upload-to-r2.mjs');
-  const r2Src = await fs.readFile(r2SrcPath, 'utf8');
-  const setting = (name) => {
-    const match = r2Src.match(new RegExp(`const ${name} = ['"]([^'"]+)['"]`));
-    assert.ok(match, `Missing R2 setting ${name} in env or ${r2SrcPath}`);
-    return match[1];
-  };
-  return {
-    PutObjectCommand,
-    bucketName: setting('bucketName'),
-    s3: new S3Client({
+    bucketName = setting('bucketName');
+    s3 = new S3Client({
       region: 'auto',
       endpoint: `https://${setting('accountId')}.r2.cloudflarestorage.com`,
       credentials: { accessKeyId: setting('accessKeyId'), secretAccessKey: setting('secretAccessKey') },
-    }),
+    });
+  }
+
+  return {
+    bucketName,
+    async get(key) {
+      try {
+        const res = await s3.send(new GetObjectCommand({ Bucket: bucketName, Key: key }));
+        const bytes = Buffer.from(await res.Body.transformToByteArray());
+        return { body: bytes, etag: res.ETag ?? null };
+      } catch (err) {
+        const code = String(err?.name ?? err?.Code ?? '');
+        const status = err?.$metadata?.httpStatusCode;
+        if (status === 404 || code === 'NoSuchKey' || code === 'NotFound') return null;
+        throw err;
+      }
+    },
+    async put(key, body, opts = {}) {
+      const res = await s3.send(
+        new PutObjectCommand({
+          Bucket: bucketName,
+          Key: key,
+          Body: body,
+          ...(opts.contentType ? { ContentType: opts.contentType } : {}),
+          ...(opts.cacheControl ? { CacheControl: opts.cacheControl } : {}),
+          ...(opts.ifNoneMatch ? { IfNoneMatch: opts.ifNoneMatch } : {}),
+          ...(opts.ifMatch ? { IfMatch: opts.ifMatch } : {}),
+        }),
+      );
+      return { etag: res.ETag ?? null };
+    },
+    async del(key) {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
+    },
   };
 }
 
 async function loadEffectiveRevocations() {
+  const rawSeqs = flagList('--revoked-sequences');
+  const revokedSequences = rawSeqs.map((s) => {
+    const n = Number(s);
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new Error(`Invalid --revoked-sequences entry: "${s}"`);
+    }
+    return n;
+  });
   const extra = {
     revokedKeyIds: flagList('--revoked-keys'),
     revokedReleaseIds: flagList('--revoked-releases'),
     revokedPackVersions: flagList('--revoked-packs'),
+    revokedContentFingerprints: flagList('--revoked-fingerprints'),
+    revokedManifestHashes: flagList('--revoked-manifest-hashes'),
+    revokedSequences,
   };
   try {
     await fs.lstat(revocationsPath);
@@ -196,8 +255,9 @@ async function loadEffectiveRevocations() {
   }
 }
 
-async function fetchCasCurrent() {
-  const pointerUrl = new URL(casPointerName, r2CasBaseUrl).toString();
+async function fetchCasSurface(pointerFileName) {
+  validateCasPointerName(pointerFileName);
+  const pointerUrl = new URL(pointerFileName, r2CasBaseUrl).toString();
   const ptrRes = await fetch(pointerUrl, {
     headers: { 'Cache-Control': 'no-cache' },
     signal: AbortSignal.timeout(15000),
@@ -205,6 +265,7 @@ async function fetchCasCurrent() {
   if (!ptrRes.ok) {
     return { ok: false, stage: 'pointer', httpStatus: ptrRes.status, url: pointerUrl };
   }
+  const pointerEtag = ptrRes.headers.get('etag');
   const pointer = await ptrRes.json();
   if (!pointer || typeof pointer.manifestPath !== 'string') {
     return { ok: false, stage: 'pointer', error: 'Invalid CAS pointer JSON' };
@@ -219,25 +280,75 @@ async function fetchCasCurrent() {
   }
   const manifestBytes = Buffer.from(await manRes.arrayBuffer());
   const envelope = JSON.parse(manifestBytes.toString('utf8'));
-  return { ok: true, pointerUrl, manifestUrl, pointer, envelope, manifestBytes };
+  return { ok: true, pointerUrl, manifestUrl, pointer, pointerEtag, envelope, manifestBytes };
 }
 
 function inspectSignedRuntimeBytes(bytes, revocations) {
   const env = JSON.parse(bytes.toString('utf8'));
-  // Always verify Ed25519 signature first (tampered bytes throw and exit 1).
   const body = verifyRuntimeEnvelopeSignature(env, productionSource.keys);
   const expiry = formatExpiryStatus(body.expiresAt, { warnHours });
   if (expiry.status !== 'EXPIRED') {
     authenticateRuntimeCohort(env);
   }
-  const revoked = revocations.revokedKeyIds.includes(env.keyId);
+  const contentFingerprint = runtimeContentFingerprint(body);
+  const manifestHash = sha256(Buffer.from(env.payloadBase64, 'base64'));
+  const revoked =
+    revocations.revokedKeyIds.includes(env.keyId) ||
+    revocations.revokedContentFingerprints.includes(contentFingerprint) ||
+    revocations.revokedManifestHashes.includes(manifestHash);
   return {
     sha256: sha256(bytes),
     keyId: env.keyId,
     createdAt: body.createdAt,
     managedFiles: Array.isArray(body.managedFiles) ? body.managedFiles.length : 0,
+    contentFingerprint,
     ...expiry,
     ...(revoked ? { status: 'REVOKED' } : {}),
+  };
+}
+
+function inspectVerifiedCasSurface(casCurrent, revocations, { expectedChannel, warnHrs }) {
+  const rawExp = casCurrent.envelope?.payload?.expiresAt;
+  const expiry = formatExpiryStatus(rawExp, { warnHours: warnHrs });
+  const casPin = Object.hasOwn(PRODUCTION_CAS_CONFIG.trustKeys, casCurrent.envelope?.keyId)
+    ? PRODUCTION_CAS_CONFIG.trustKeys[casCurrent.envelope.keyId]
+    : undefined;
+  assert.ok(casPin && !casPin.revoked, `Untrusted or revoked CAS signing key: ${String(casCurrent.envelope?.keyId)}`);
+  if (casPin.expiresAt !== undefined) {
+    assert.ok(Date.parse(casPin.expiresAt) > Date.now(), `CAS signing key expired at ${casPin.expiresAt}`);
+  }
+  const verifyNowMs = expiry.status === 'EXPIRED' ? Date.parse(rawExp) - 1000 : Date.now();
+  const verifiedCas = verifyCasManifest(casCurrent.envelope, {
+    trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
+    expectedChannel,
+    nowMs: verifyNowMs,
+  });
+  const payload = verifiedCas.envelope.payload;
+  const contentFingerprint = casContentFingerprint(payload);
+  const hashMatchesPointer =
+    verifiedCas.manifestSha256 === casCurrent.pointer.manifestSha256 &&
+    payload.releaseId === casCurrent.pointer.releaseId &&
+    payload.sequence === casCurrent.pointer.sequence;
+  const revoked =
+    revocations.revokedKeyIds.includes(casCurrent.envelope.keyId) ||
+    revocations.revokedReleaseIds.includes(payload.releaseId) ||
+    revocations.revokedPackVersions.includes(payload.version) ||
+    revocations.revokedSequences.includes(payload.sequence) ||
+    revocations.revokedContentFingerprints.includes(contentFingerprint) ||
+    revocations.revokedManifestHashes.includes(verifiedCas.manifestSha256) ||
+    PRODUCTION_CAS_CONFIG.revokedReleaseIds.includes(payload.releaseId);
+  return {
+    releaseId: payload.releaseId,
+    version: payload.version,
+    sequence: payload.sequence,
+    channel: payload.channel,
+    keyId: casCurrent.envelope.keyId,
+    fileCount: payload.files.length,
+    manifestSha256: verifiedCas.manifestSha256,
+    contentFingerprint,
+    pointerConsistent: hashMatchesPointer,
+    ...expiry,
+    ...(revoked ? { status: 'REVOKED' } : !hashMatchesPointer ? { status: 'POINTER_MISMATCH' } : {}),
   };
 }
 
@@ -245,13 +356,13 @@ async function inspectAll() {
   const revocations = await loadEffectiveRevocations();
   const report = {};
 
-  // 1. Bundled assets/runtime-1170.json (skipped when --remote-only is passed by CI)
+  // Class 1A: Bundled assets/runtime-1170.json (skipped when --remote-only is passed by CI)
   if (!remoteOnly) {
     const localBytes = await fs.readFile(runtimeLocalPath);
     report.localRuntime = inspectSignedRuntimeBytes(localBytes, revocations);
   }
 
-  // 2. Remote R2 runtime/steam-1170.json
+  // Class 1B: Remote R2 runtime/steam-1170.json
   const r2Res = await fetch(r2RuntimeUrl, {
     headers: { 'Cache-Control': 'no-cache' },
     signal: AbortSignal.timeout(15000),
@@ -267,7 +378,7 @@ async function inspectAll() {
     };
   }
 
-  // 3. Remote GitHub pack release (frostveil-distribution)
+  // Class 2: Remote GitHub pack release (frostveil-distribution)
   const ghRes = await fetch(packLatestUrl, {
     headers: { 'User-Agent': 'Frostveil-Metadata-Check' },
     signal: AbortSignal.timeout(15000),
@@ -292,170 +403,167 @@ async function inspectAll() {
         authenticateRelease(env, productionSource, rel);
       }
       const packVer = bundle.manifest.packVersion;
+      const manifestHash = sha256(Buffer.from(env.payloadBase64, 'base64'));
+      const contentFingerprint = packContentFingerprint(bundle.manifest, bundle.server);
       const revoked =
         revocations.revokedKeyIds.includes(keyId) ||
-        revocations.revokedPackVersions.includes(packVer);
+        revocations.revokedPackVersions.includes(packVer) ||
+        revocations.revokedContentFingerprints.includes(contentFingerprint) ||
+        revocations.revokedManifestHashes.includes(manifestHash);
       report.distributionPack = {
         tag: rel.tag_name,
         packVersion: packVer,
         keyId,
-        manifestHash: sha256(Buffer.from(env.payloadBase64, 'base64')),
+        manifestHash,
+        contentFingerprint,
         ...expiry,
         ...(revoked ? { status: 'REVOKED' } : {}),
       };
     }
   }
 
-  // 4. Remote R2 Live Per-File CAS Manifest (cas/latest.json)
-  const casCurrent = await fetchCasCurrent();
+  // Class 3: Remote R2 Live Per-File CAS Manifest (cas/latest.json)
+  const casCurrent = await fetchCasSurface(casPointerName);
   if (!casCurrent.ok) {
     report.r2CasManifest = { status: 'HTTP_ERROR', ...casCurrent };
   } else {
-    const rawExp = casCurrent.envelope?.payload?.expiresAt;
-    const expiry = formatExpiryStatus(rawExp, { warnHours: casWarnHours });
-    const casPin = Object.hasOwn(PRODUCTION_CAS_CONFIG.trustKeys, casCurrent.envelope?.keyId)
-      ? PRODUCTION_CAS_CONFIG.trustKeys[casCurrent.envelope.keyId]
-      : undefined;
-    assert.ok(casPin && !casPin.revoked, `Untrusted or revoked CAS signing key: ${String(casCurrent.envelope?.keyId)}`);
-    if (casPin.expiresAt !== undefined) {
-      assert.ok(Date.parse(casPin.expiresAt) > Date.now(), `CAS signing key expired at ${casPin.expiresAt}`);
-    }
-    const verifyNowMs = expiry.status === 'EXPIRED' ? Date.parse(rawExp) - 1000 : Date.now();
-    const verifiedCas = verifyCasManifest(casCurrent.envelope, {
-      trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
+    report.r2CasManifest = inspectVerifiedCasSurface(casCurrent, revocations, {
       expectedChannel: casCurrent.pointer.channel ?? 'stable',
-      nowMs: verifyNowMs,
+      warnHrs: casWarnHours,
     });
-    const hashMatchesPointer =
-      verifiedCas.manifestSha256 === casCurrent.pointer.manifestSha256 &&
-      verifiedCas.envelope.payload.releaseId === casCurrent.pointer.releaseId &&
-      verifiedCas.envelope.payload.sequence === casCurrent.pointer.sequence;
-    const revoked =
-      revocations.revokedKeyIds.includes(casCurrent.envelope.keyId) ||
-      revocations.revokedReleaseIds.includes(verifiedCas.envelope.payload.releaseId) ||
-      PRODUCTION_CAS_CONFIG.revokedReleaseIds.includes(verifiedCas.envelope.payload.releaseId);
-    report.r2CasManifest = {
-      releaseId: verifiedCas.envelope.payload.releaseId,
-      version: verifiedCas.envelope.payload.version,
-      sequence: verifiedCas.envelope.payload.sequence,
-      channel: verifiedCas.envelope.payload.channel,
-      keyId: casCurrent.envelope.keyId,
-      fileCount: verifiedCas.envelope.payload.files.length,
-      manifestSha256: verifiedCas.manifestSha256,
-      pointerConsistent: hashMatchesPointer,
-      ...expiry,
-      ...(revoked ? { status: 'REVOKED' } : !hashMatchesPointer ? { status: 'POINTER_MISMATCH' } : {}),
-    };
   }
 
-  const needsRenewal = {
-    runtime:
-      report.r2Runtime?.status === 'EXPIRING_SOON' ||
-      report.r2Runtime?.status === 'EXPIRED' ||
-      (!remoteOnly &&
-        (report.localRuntime?.status === 'EXPIRING_SOON' ||
-          report.localRuntime?.status === 'EXPIRED' ||
-          report.r2Runtime?.matchesLocal === false)),
-    pack:
-      report.distributionPack?.status === 'EXPIRING_SOON' ||
-      report.distributionPack?.status === 'EXPIRED',
-    cas:
-      report.r2CasManifest?.status === 'EXPIRING_SOON' ||
-      report.r2CasManifest?.status === 'EXPIRED',
-  };
-  report.needsRenewal = needsRenewal;
+  // Class 4: Remote R2 Pre-Download CAS Manifest (cas/latest-predownload.json) — 404 => NOT_ACTIVE
+  const preCurrent = await fetchCasSurface('latest-predownload.json');
+  if (!preCurrent.ok) {
+    if (preCurrent.stage === 'pointer' && preCurrent.httpStatus === 404) {
+      report.r2PredownloadManifest = {
+        status: 'NOT_ACTIVE',
+        reason: 'No pre-download release pointer currently staged on R2 (cas/latest-predownload.json HTTP 404)',
+      };
+    } else {
+      report.r2PredownloadManifest = { status: 'HTTP_ERROR', ...preCurrent };
+    }
+  } else {
+    report.r2PredownloadManifest = inspectVerifiedCasSurface(preCurrent, revocations, {
+      expectedChannel: 'predownload',
+      warnHrs: Math.min(casWarnHours, 168),
+    });
+  }
+
+  // Class 5: Remote GitHub Launcher Update Metadata (kaktv2016/frostveil-launcher) — 404 / unpublished => NOT_ACTIVE
+  const launcherLatestUrl = `${LAUNCHER_UPDATE_API}/releases/latest`;
+  const luRes = await fetch(launcherLatestUrl, {
+    headers: { 'User-Agent': 'Frostveil-Metadata-Check' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (luRes.status === 404) {
+    report.launcherUpdate = {
+      status: 'NOT_ACTIVE',
+      reason: 'No public Frostveil Launcher GitHub release published yet (HTTP 404; PUBLIC_RELEASE_READY=false)',
+    };
+  } else if (!luRes.ok) {
+    report.launcherUpdate = { status: 'HTTP_ERROR', httpStatus: luRes.status, url: launcherLatestUrl };
+  } else {
+    const rel = await luRes.json();
+    const manifestAsset = (rel.assets ?? []).find((a) => a.name === LAUNCHER_MANIFEST_ASSET);
+    if (!manifestAsset) {
+      report.launcherUpdate = {
+        tag: rel.tag_name,
+        status: 'NOT_ACTIVE',
+        reason: `Latest Launcher release ${String(rel.tag_name)} does not publish ${LAUNCHER_MANIFEST_ASSET} (pre-public-release)`,
+      };
+    } else {
+      const mRes = await fetch(manifestAsset.browser_download_url, { signal: AbortSignal.timeout(15000) });
+      if (!mRes.ok) {
+        report.launcherUpdate = { tag: rel.tag_name, status: 'HTTP_ERROR', httpStatus: mRes.status };
+      } else {
+        const env = await mRes.json();
+        const rawPayload = JSON.parse(Buffer.from(env.payloadBase64, 'base64').toString('utf8'));
+        const expiry = formatExpiryStatus(rawPayload.expiresAt, { warnHours: casWarnHours });
+        const verifyNow = expiry.status === 'EXPIRED' ? Date.parse(rawPayload.expiresAt) - 1000 : Date.now();
+        const checkInstalledVer =
+          typeof rawPayload.minimumLauncherVersion === 'string' ? rawPayload.minimumLauncherVersion : '0.2.0';
+        const auth = authenticateLauncherUpdate(
+          env,
+          productionLauncherUpdateSource,
+          rel,
+          checkInstalledVer,
+          () => verifyNow,
+          { allowDevBuildAhead: true },
+        );
+        const revoked =
+          revocations.revokedKeyIds.includes(env.keyId) ||
+          revocations.revokedManifestHashes.includes(auth.manifestHash);
+        report.launcherUpdate = {
+          tag: rel.tag_name,
+          version: auth.manifest.version,
+          keyId: env.keyId,
+          manifestHash: auth.manifestHash,
+          ...expiry,
+          ...(revoked ? { status: 'REVOKED' } : {}),
+        };
+      }
+    }
+  }
+
+  const summary = summarizeFiveClassHealth(report, { remoteOnly });
+  report.classes = summary.classes;
+  report.needsRenewal = summary.needsRenewal;
 
   console.log(JSON.stringify(report, null, 2));
 
-  const hardErrors = [
-    report.localRuntime?.status,
-    report.r2Runtime?.status,
-    report.distributionPack?.status,
-    report.r2CasManifest?.status,
-  ].some((s) => s && ['HTTP_ERROR', 'MISSING_MANIFEST', 'POINTER_MISMATCH', 'REVOKED', 'INVALID_EXPIRY'].includes(s));
-
-  if (hardErrors) {
+  if (summary.exitCode === 1) {
     console.error('[METADATA ERROR] Hard verification, revocation, pointer, or HTTP error detected.');
     process.exitCode = 1;
-  } else if (needsRenewal.runtime || needsRenewal.pack || needsRenewal.cas) {
+  } else if (summary.exitCode === 2) {
     console.error(
-      `[METADATA WARNING] Renewal needed (runtime=${needsRenewal.runtime}, pack=${needsRenewal.pack}, cas=${needsRenewal.cas}; warn=${warnHours}h / casWarn=${casWarnHours}h).`,
+      `[METADATA WARNING] Renewal needed (runtime=${summary.needsRenewal.runtime}, pack=${summary.needsRenewal.pack}, cas=${summary.needsRenewal.cas}, predownload=${summary.needsRenewal.predownload}, launcherUpdate=${summary.needsRenewal.launcherUpdate}; warn=${warnHours}h / casWarn=${casWarnHours}h).`,
     );
     process.exitCode = 2;
   } else {
-    console.log('[METADATA OK] All signed runtime, pack & CAS artifacts are valid and synchronized.');
+    console.log('[METADATA OK] All active signed metadata classes are valid and synchronized (inactive optional classes reported as NOT_ACTIVE).');
   }
 }
 
-async function renewRuntime() {
+async function fetchRemoteRuntimeBytes() {
+  const res = await fetch(r2RuntimeUrl, {
+    headers: { 'Cache-Control': 'no-cache' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (res.status === 404) return null;
+  assert.equal(res.status, 200, `R2 runtime fetch HTTP ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function renewRuntime(r2Store) {
   const revocations = await loadEffectiveRevocations();
-  const oldEnv = JSON.parse(await fs.readFile(runtimeLocalPath, 'utf8'));
+  const localBytes = await fs.readFile(runtimeLocalPath);
   const privateKey = await loadSigningPrivateKey();
 
-  const renewed = buildRenewedRuntimeEnvelope(oldEnv, {
+  const result = await executeRuntimeRenewalWorkflow({
+    localBytes,
+    fetchRemoteBytes: skipR2 ? null : fetchRemoteRuntimeBytes,
+    putRemoteObject: skipR2 ? null : (key, bytes, opts) => r2Store.put(key, bytes, opts),
+    writeLocalBytes: (bytes) => durableWriteJson(runtimeLocalPath, bytes),
     privateKey,
     renewDays: requestedDays,
+    warnHours,
+    force: forceRenew,
+    dryRun,
+    skipR2,
     revocations,
     trustKeys: productionSource.keys,
     validateRuntime: (env) => authenticateRuntimeCohort(env),
   });
 
-  if (dryRun) {
-    console.log(
-      JSON.stringify(
-        {
-          dryRun: true,
-          mode: 'renew-runtime',
-          createdAt: renewed.createdAt,
-          expiresAt: renewed.expiresAt,
-          sha256: renewed.sha256,
-          contentFingerprint: renewed.contentFingerprint,
-        },
-        null,
-        2,
-      ),
-    );
-    return;
-  }
-
-  // Publish & verify R2 readback BEFORE atomically updating local fallback so R2 failure never diverges local.
-  if (!skipR2) {
-    const { s3, PutObjectCommand, bucketName } = await createR2Client();
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucketName,
-        Key: 'runtime/steam-1170.json',
-        Body: renewed.bytes,
-        ContentType: 'application/json',
-        CacheControl: 'no-cache',
-      }),
-    );
-
-    const verifyRes = await fetch(r2RuntimeUrl, {
-      headers: { 'Cache-Control': 'no-cache' },
-      signal: AbortSignal.timeout(20000),
-    });
-    assert.equal(verifyRes.status, 200, `R2 readback HTTP ${verifyRes.status}`);
-    const actual = Buffer.from(await verifyRes.arrayBuffer());
-    verifyPublishedReadback({
-      expectedSha256: renewed.sha256,
-      actualBytes: actual,
-      parseAndValidate: (parsed) => authenticateRuntimeCohort(parsed),
-      label: 'R2 runtime/steam-1170.json',
-    });
-    console.log('[R2 VERIFIED]', { url: r2RuntimeUrl, sha256: renewed.sha256, expiresAt: renewed.expiresAt });
-  }
-
-  await durableWriteJson(runtimeLocalPath, renewed.bytes);
-  console.log('[LOCAL UPDATED]', {
-    path: runtimeLocalPath,
-    createdAt: renewed.createdAt,
-    expiresAt: renewed.expiresAt,
-    sha256: renewed.sha256,
-  });
+  console.log(JSON.stringify(result, null, 2));
 }
 
 async function renewPack() {
+  if (skipR2 && !dryRun) {
+    throw new Error('--skip-r2 is unsupported for live --renew-pack (cross-runner R2 lease required)');
+  }
   if (!Number.isInteger(requestedDays) || requestedDays < 1 || requestedDays > METADATA_POLICY_BOUNDS.packV1MaxDays) {
     throw new Error(
       `Pack v1 renewal days (${String(requestedDays)}) exceeds installed v0.2.0 hard limit (1..${METADATA_POLICY_BOUNDS.packV1MaxDays} days)`,
@@ -464,32 +572,64 @@ async function renewPack() {
   const revocations = await loadEffectiveRevocations();
   const repo = 'kaktv2016/frostveil-distribution';
   const provider = new GitHubDistributionProvider();
-  const keyId = Object.keys(productionSource.keys)[0];
   const privateKey = await loadSigningPrivateKey();
-  assert.equal(
-    crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString(),
-    productionSource.keys[keyId].publicKey,
-    'Private key does not match pinned productionSource public key',
-  );
+  const derivedPubPem = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString().trim();
 
   const prevRelease = await provider.resolve('stable');
   const prevEnvelope = await provider.envelope(prevRelease);
-  const prevBundle = verifyEnvelope(prevEnvelope, { [keyId]: productionSource.keys[keyId].publicKey }, []);
+  const sourceKeyId = prevEnvelope?.keyId;
+  const sourcePin = Object.hasOwn(productionSource.keys, sourceKeyId) ? productionSource.keys[sourceKeyId] : undefined;
+  assert.ok(sourcePin && !sourcePin.revoked, `Untrusted or revoked source pack signing key: ${String(sourceKeyId)}`);
+  const prevBundle = verifyEnvelope(prevEnvelope, { [sourceKeyId]: sourcePin.publicKey }, []);
   assert.equal(prevBundle.trust, 'AUTHENTICATED', 'Previous pack manifest signature must be valid');
 
+  // Resolve active signing keyId matching the provided private key (supports dual-key overlap rotation)
+  const activeKeyEntry = Object.entries(productionSource.keys).find(
+    ([, pin]) => !pin.revoked && String(pin.publicKey ?? '').trim() === derivedPubPem,
+  );
+  assert.ok(activeKeyEntry, 'Private key does not match any active pinned productionSource public key');
+  const keyId = activeKeyEntry[0];
+
   const prevVer = prevBundle.manifest.packVersion;
+  const inventoryHashBefore = packContentFingerprint(prevBundle.manifest, prevBundle.server);
+  const prevManifestHash = sha256(Buffer.from(prevEnvelope.payloadBase64, 'base64'));
   assertAuthorizedForRenewal({
     keyId,
     packVersion: prevVer,
+    contentFingerprint: inventoryHashBefore,
+    manifestHash: prevManifestHash,
     revocations,
     trustKeys: productionSource.keys,
   });
+
+  const currentExpiry = formatExpiryStatus(prevBundle.server.expiresAt, { warnHours });
+  if (!forceRenew && currentExpiry.status === 'OK') {
+    console.log(
+      JSON.stringify(
+        {
+          status: 'ALREADY_FRESH',
+          dryRun,
+          skippedPublish: true,
+          tag: prevRelease.tag_name,
+          version: prevVer,
+          expiresAt: prevBundle.server.expiresAt,
+          hoursRemaining: currentExpiry.hoursRemaining,
+          inventoryHashBefore,
+          inventoryHashAfter: inventoryHashBefore,
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
 
   const nextVer = bumpPatchSemver(prevVer);
   const nextTag = `pack-v${nextVer}`;
   assertAuthorizedForRenewal({
     keyId,
     packVersion: nextVer,
+    contentFingerprint: inventoryHashBefore,
     revocations,
     trustKeys: productionSource.keys,
   });
@@ -530,10 +670,8 @@ async function renewPack() {
       f.package.packVersion = nextVer;
     }
 
-    const fileId = (f) => ({ path: f.path, size: f.size, sha256: f.sha256 });
-    assert.deepEqual(manifest.files.map(fileId), prevBundle.manifest.files.map(fileId));
-    assert.deepEqual(server.plugins, prevBundle.server.plugins);
-    assert.deepEqual(server.archives, prevBundle.server.archives);
+    const inventoryHashAfter = packContentFingerprint(manifest, server);
+    assert.equal(inventoryHashAfter, inventoryHashBefore, 'Pack renewal unexpectedly altered content fingerprint');
 
     const previewRelease = { ...prevRelease, tag_name: nextTag, draft: false, prerelease: false, published_at: nowIso };
     const previewPrepared = await prepareRelease(
@@ -550,6 +688,7 @@ async function renewPack() {
       console.log(
         JSON.stringify(
           {
+            status: 'DRY_RUN_READY',
             dryRun: true,
             mode: 'renew-pack',
             previousTag: prevRelease.tag_name,
@@ -558,6 +697,8 @@ async function renewPack() {
             generatedAt: nowIso,
             expiresAt: expIso,
             unchangedPayloads: assetBuffers.size,
+            inventoryHashBefore,
+            inventoryHashAfter,
             previewManifestHash: previewPrepared.summary.manifestHash,
           },
           null,
@@ -584,6 +725,7 @@ async function renewPack() {
         },
         signal: AbortSignal.timeout(30000),
       });
+      if (r.status === 204) return null;
       const text = await r.text();
       if (!r.ok) throw new Error(`GitHub API ${urlPath} failed (HTTP ${r.status}): ${text.slice(0, 300)}`);
       return JSON.parse(text);
@@ -591,8 +733,17 @@ async function renewPack() {
 
     const me = await ghJson('user');
     assert.equal(me.login, 'kaktv2016', `Unexpected GitHub user: ${me.login}`);
-    const mainCommit = await ghJson(`repos/${repo}/commits/main`);
 
+    // Idempotent recovery: clean up any orphaned DRAFT for nextTag from an interrupted prior run;
+    // fail closed on REMOTE_STATE_DRIFT if nextTag is already published.
+    const recentReleases = await ghJson(`repos/${repo}/releases?per_page=10`);
+    await reconcilePackDraftReleases({
+      recentReleases,
+      nextTag,
+      deleteDraft: (id) => ghJson(`repos/${repo}/releases/${id}`, { method: 'DELETE' }),
+    });
+
+    const mainCommit = await ghJson(`repos/${repo}/commits/main`);
     let release = await ghJson(`repos/${repo}/releases`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -663,6 +814,14 @@ async function renewPack() {
       published_at: new Date().toISOString(),
     });
 
+    // Final pre-publish remote state verification before exposing draft to players
+    const latestBeforePublish = await provider.resolve('stable');
+    if (latestBeforePublish.tag_name !== prevRelease.tag_name) {
+      throw new Error(
+        `REMOTE_STATE_DRIFT: latest pack release changed before publish (expected ${prevRelease.tag_name}, observed ${latestBeforePublish.tag_name})`,
+      );
+    }
+
     release = await ghJson(`repos/${repo}/releases/${release.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -693,6 +852,8 @@ async function renewPack() {
           version: verified.manifest.packVersion,
           expiresAt: verified.server.expiresAt,
           manifestHash: verified.manifestHash,
+          inventoryHashBefore,
+          inventoryHashAfter,
           unchangedPayloads: assetBuffers.size,
         },
         null,
@@ -704,49 +865,67 @@ async function renewPack() {
   }
 }
 
-async function renewCas() {
+async function fetchCasSurfaceFromR2Store(r2Store, pointerFileName) {
+  validateCasPointerName(pointerFileName);
+  const pointerKey = `cas/${pointerFileName}`;
+  const ptrObj = await r2Store.get(pointerKey);
+  if (!ptrObj) {
+    return { ok: false, stage: 'pointer', httpStatus: 404, key: pointerKey };
+  }
+  const pointer = JSON.parse(ptrObj.body.toString('utf8'));
+  if (!pointer || typeof pointer.manifestPath !== 'string') {
+    return { ok: false, stage: 'pointer', error: 'Invalid CAS pointer JSON' };
+  }
+  // Enforce exact manifestPath safety regex before building R2 object key
+  resolveSafeCasManifestUrl(r2CasBaseUrl, pointer.manifestPath);
+  const manifestKey = `cas/${pointer.manifestPath}`;
+  const manObj = await r2Store.get(manifestKey);
+  if (!manObj) {
+    return { ok: false, stage: 'manifest', httpStatus: 404, key: manifestKey };
+  }
+  return {
+    ok: true,
+    pointer,
+    pointerEtag: ptrObj.etag, // Authoritative strong S3/R2 ETag for conditional IfMatch
+    envelope: JSON.parse(manObj.body.toString('utf8')),
+    manifestBytes: manObj.body,
+  };
+}
+
+async function renewCas(r2Store) {
+  if (skipR2 && !dryRun) {
+    throw new Error('--skip-r2 is unsupported for live --renew-cas (use --dry-run to test without R2 upload)');
+  }
   const revocations = await loadEffectiveRevocations();
-  const casCurrent = await fetchCasCurrent();
-  assert.ok(casCurrent.ok, `Failed to load current CAS manifest: ${JSON.stringify(casCurrent)}`);
-
-  // Verify pointer-to-manifest cryptographic consistency BEFORE renewing
-  const rawExp = casCurrent.envelope?.payload?.expiresAt;
-  const sourceVerifyNow = Math.min(Date.now(), Date.parse(rawExp) - 1000);
-  const verifiedSource = verifyCasManifest(casCurrent.envelope, {
-    trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
-    expectedChannel: casCurrent.pointer.channel ?? 'stable',
-    nowMs: sourceVerifyNow,
-    revokedReleaseIds: [
-      ...PRODUCTION_CAS_CONFIG.revokedReleaseIds,
-      ...revocations.revokedReleaseIds,
-    ],
-  });
-  assert.equal(
-    verifiedSource.manifestSha256,
-    casCurrent.pointer.manifestSha256,
-    'Current CAS pointer manifestSha256 disagrees with verified manifest payload',
-  );
-  assert.equal(
-    verifiedSource.envelope.payload.releaseId,
-    casCurrent.pointer.releaseId,
-    'Current CAS pointer releaseId disagrees with manifest',
-  );
-  assert.equal(
-    verifiedSource.envelope.payload.sequence,
-    casCurrent.pointer.sequence,
-    'Current CAS pointer sequence disagrees with manifest',
-  );
-
   const privateKey = await loadSigningPrivateKey();
-  const renewed = buildRenewedCasManifest(casCurrent.envelope, {
+
+  const result = await executeCasRenewalWorkflow({
+    casPointerName,
+    // On live runs, read authoritative pointer & strong S3 ETag directly from R2 S3 API (avoids CDN weak W/"..." ETag 412s)
+    fetchCurrentCas: () => (dryRun ? fetchCasSurface(casPointerName) : fetchCasSurfaceFromR2Store(r2Store, casPointerName)),
+    putRemoteObject: dryRun ? null : (key, bytes, opts) => r2Store.put(key, bytes, opts),
+    fetchReadbackBytes: async (_key, relPath) => {
+      const url = relPath.startsWith('manifests/')
+        ? resolveSafeCasManifestUrl(r2CasBaseUrl, relPath)
+        : new URL(relPath, r2CasBaseUrl).toString();
+      const res = await fetch(url, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(30000),
+      });
+      assert.equal(res.status, 200, `CAS readback HTTP ${res.status} for ${url}`);
+      return Buffer.from(await res.arrayBuffer());
+    },
     privateKey,
     renewDays: requestedDays,
+    warnHours: casWarnHours,
+    force: forceRenew,
+    dryRun,
     revocations,
     trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
+    revokedReleaseIds: PRODUCTION_CAS_CONFIG.revokedReleaseIds,
     validateCas: (env, opts) =>
       verifyCasManifest(env, {
         trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
-        expectedChannel: casCurrent.pointer.channel ?? 'stable',
         revokedReleaseIds: [
           ...PRODUCTION_CAS_CONFIG.revokedReleaseIds,
           ...revocations.revokedReleaseIds,
@@ -755,130 +934,33 @@ async function renewCas() {
       }),
   });
 
-  if (dryRun) {
-    console.log(
-      JSON.stringify(
-        {
-          dryRun: true,
-          mode: 'renew-cas',
-          previousReleaseId: renewed.previousReleaseId,
-          previousSequence: renewed.previousSequence,
-          releaseId: renewed.releaseId,
-          version: renewed.version,
-          sequence: renewed.sequence,
-          channel: renewed.channel,
-          createdAt: renewed.createdAt,
-          expiresAt: renewed.expiresAt,
-          fileCount: renewed.fileCount,
-          blobsReuploaded: 0,
-          manifestPayloadSha256: renewed.manifestPayloadSha256,
-        },
-        null,
-        2,
-      ),
-    );
-    return;
-  }
-
-  if (skipR2) {
-    throw new Error('--skip-r2 is unsupported for live --renew-cas (use --dry-run to test without R2 upload)');
-  }
-
-  const { s3, PutObjectCommand, bucketName } = await createR2Client();
-  const manifestKey = `cas/${renewed.manifestRelPath}`;
-  const pointerKey = `cas/${casPointerName}`;
-
-  // 1. Upload newly signed immutable manifest ONLY (zero blob re-uploads)
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: bucketName,
-      Key: manifestKey,
-      Body: renewed.manifestBytes,
-      ContentType: 'application/json',
-      CacheControl: 'public, max-age=300',
-    }),
-  );
-
-  // 2. Verify manifest readback BEFORE promoting pointer
-  const manReadbackUrl = resolveSafeCasManifestUrl(r2CasBaseUrl, renewed.manifestRelPath);
-  const manRes = await fetch(manReadbackUrl, {
-    headers: { 'Cache-Control': 'no-cache' },
-    signal: AbortSignal.timeout(30000),
-  });
-  assert.equal(manRes.status, 200, `CAS manifest readback HTTP ${manRes.status}`);
-  verifyPublishedReadback({
-    expectedSha256: renewed.manifestFileSha256,
-    actualBytes: Buffer.from(await manRes.arrayBuffer()),
-    parseAndValidate: (parsed) =>
-      verifyCasManifest(parsed, {
-        trustKeys: PRODUCTION_CAS_CONFIG.trustKeys,
-        expectedChannel: renewed.channel,
-      }),
-    label: manifestKey,
-  });
-
-  // 3. Atomically promote pointer
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: bucketName,
-      Key: pointerKey,
-      Body: renewed.pointerBytes,
-      ContentType: 'application/json',
-      CacheControl: 'no-cache',
-    }),
-  );
-
-  // 4. Verify live pointer readback
-  const ptrReadbackUrl = new URL(casPointerName, r2CasBaseUrl).toString();
-  const ptrRes = await fetch(ptrReadbackUrl, {
-    headers: { 'Cache-Control': 'no-cache' },
-    signal: AbortSignal.timeout(20000),
-  });
-  assert.equal(ptrRes.status, 200, `CAS pointer readback HTTP ${ptrRes.status}`);
-  verifyPublishedReadback({
-    expectedSha256: renewed.pointerSha256,
-    actualBytes: Buffer.from(await ptrRes.arrayBuffer()),
-    parseAndValidate: (p) => {
-      assert.equal(p.releaseId, renewed.releaseId);
-      assert.equal(p.sequence, renewed.sequence);
-      assert.equal(p.manifestSha256, renewed.manifestPayloadSha256);
-      return p;
-    },
-    label: pointerKey,
-  });
-
-  console.log(
-    JSON.stringify(
-      {
-        status: 'CAS_RENEWED_AND_VERIFIED',
-        previousReleaseId: renewed.previousReleaseId,
-        releaseId: renewed.releaseId,
-        version: renewed.version,
-        sequence: renewed.sequence,
-        expiresAt: renewed.expiresAt,
-        fileCount: renewed.fileCount,
-        blobsReuploaded: 0,
-        manifestSha256: renewed.manifestPayloadSha256,
-      },
-      null,
-      2,
-    ),
-  );
+  console.log(JSON.stringify(result, null, 2));
 }
 
 if (mode === 'check') {
   await inspectAll();
 } else {
-  const lock = dryRun ? null : await acquireRenewalLock(lockPath, { mode });
+  const localLock = dryRun ? null : await acquireRenewalLock(lockPath, { mode });
+  let r2Store = null;
+  let remoteLease = null;
   try {
+    if (!dryRun && !skipR2) {
+      r2Store = await createR2StoreAdapter();
+      remoteLease = await acquireRemoteRenewalLease({
+        store: r2Store,
+        key: REMOTE_LOCK_KEY,
+        mode,
+      });
+    }
     if (mode === 'renew') {
-      await renewRuntime();
+      await renewRuntime(r2Store);
     } else if (mode === 'renew-pack') {
       await renewPack();
     } else if (mode === 'renew-cas') {
-      await renewCas();
+      await renewCas(r2Store);
     }
   } finally {
-    await lock?.release();
+    await remoteLease?.release();
+    await localLock?.release();
   }
 }

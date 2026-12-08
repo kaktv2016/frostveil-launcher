@@ -22,6 +22,8 @@ export const METADATA_POLICY_BOUNDS = Object.freeze({
   casPredownloadMaxDays: 30,
   launcherUpdateMaxDays: 90,
   freshnessMaxDays: 14,
+  defaultRuntimePackWarnHours: 96,
+  defaultCasWarnHours: 336,
 });
 
 export function sha256Hex(buf) {
@@ -64,7 +66,7 @@ export function formatExpiryStatus(iso, { nowMs = Date.now(), warnHours = 48 } =
     expiresAt: iso,
     hoursRemaining: Number(hours.toFixed(1)),
     daysRemaining: Number(days.toFixed(2)),
-    status: hours <= 0 ? 'EXPIRED' : hours < warnHours ? 'EXPIRING_SOON' : 'OK',
+    status: hours <= 0 ? 'EXPIRED' : hours <= warnHours ? 'EXPIRING_SOON' : 'OK',
   };
 }
 
@@ -106,17 +108,51 @@ export function validateRevocationPolicy(raw) {
     }
     return Object.freeze([...new Set(resolvedVal)]);
   };
+  const hexHashArray = (val, name) => {
+    const resolvedVal = val === undefined ? [] : val;
+    if (
+      !Array.isArray(resolvedVal) ||
+      resolvedVal.length > 4096 ||
+      resolvedVal.some((x) => typeof x !== 'string' || !/^[a-f0-9]{64}$/.test(x))
+    ) {
+      throw new Error(`Invalid revocation policy hash field: ${name}`);
+    }
+    return Object.freeze([...new Set(resolvedVal)]);
+  };
+  const intArray = (val, name) => {
+    const resolvedVal = val === undefined ? [] : val;
+    if (
+      !Array.isArray(resolvedVal) ||
+      resolvedVal.length > 4096 ||
+      resolvedVal.some((x) => !Number.isSafeInteger(x) || x < 1)
+    ) {
+      throw new Error(`Invalid revocation policy sequence field: ${name}`);
+    }
+    return Object.freeze([...new Set(resolvedVal)]);
+  };
   return Object.freeze({
     schemaVersion: 1,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
     revokedKeyIds: strArray(raw.revokedKeyIds, 'revokedKeyIds'),
     revokedReleaseIds: strArray(raw.revokedReleaseIds, 'revokedReleaseIds'),
     revokedPackVersions: strArray(raw.revokedPackVersions, 'revokedPackVersions'),
+    revokedContentFingerprints: hexHashArray(raw.revokedContentFingerprints, 'revokedContentFingerprints'),
+    revokedManifestHashes: hexHashArray(raw.revokedManifestHashes, 'revokedManifestHashes'),
+    revokedSequences: intArray(raw.revokedSequences, 'revokedSequences'),
   });
 }
 
 export async function loadRevocationPolicy(filePath, extra = {}) {
-  let base = { schemaVersion: 1, updatedAt: '', revokedKeyIds: [], revokedReleaseIds: [], revokedPackVersions: [] };
+  let base = {
+    schemaVersion: 1,
+    updatedAt: '',
+    revokedKeyIds: [],
+    revokedReleaseIds: [],
+    revokedPackVersions: [],
+    revokedContentFingerprints: [],
+    revokedManifestHashes: [],
+    revokedSequences: [],
+  };
   if (filePath) {
     const st = await fs.lstat(filePath);
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -131,6 +167,9 @@ export async function loadRevocationPolicy(filePath, extra = {}) {
     revokedKeyIds: [...parsed.revokedKeyIds, ...(extra.revokedKeyIds ?? [])],
     revokedReleaseIds: [...parsed.revokedReleaseIds, ...(extra.revokedReleaseIds ?? [])],
     revokedPackVersions: [...parsed.revokedPackVersions, ...(extra.revokedPackVersions ?? [])],
+    revokedContentFingerprints: [...parsed.revokedContentFingerprints, ...(extra.revokedContentFingerprints ?? [])],
+    revokedManifestHashes: [...parsed.revokedManifestHashes, ...(extra.revokedManifestHashes ?? [])],
+    revokedSequences: [...parsed.revokedSequences, ...(extra.revokedSequences ?? [])],
   });
 }
 
@@ -138,6 +177,10 @@ export function assertAuthorizedForRenewal({
   keyId,
   releaseId,
   packVersion,
+  version,
+  sequence,
+  contentFingerprint,
+  manifestHash,
   revocations,
   trustKeys,
   nowMs = Date.now(),
@@ -166,8 +209,20 @@ export function assertAuthorizedForRenewal({
   if (releaseId && revocations?.revokedReleaseIds?.includes(releaseId)) {
     throw new Error(`Renewal refused: release "${releaseId}" is revoked and cannot be extended`);
   }
-  if (packVersion && revocations?.revokedPackVersions?.includes(packVersion)) {
-    throw new Error(`Renewal refused: pack version "${packVersion}" is revoked and cannot be extended`);
+  const effectiveVersion = packVersion ?? version;
+  if (effectiveVersion && revocations?.revokedPackVersions?.includes(effectiveVersion)) {
+    throw new Error(`Renewal refused: version "${effectiveVersion}" is revoked and cannot be extended`);
+  }
+  if (sequence !== undefined && revocations?.revokedSequences?.includes(sequence)) {
+    throw new Error(`Renewal refused: sequence ${String(sequence)} is revoked and cannot be extended`);
+  }
+  if (contentFingerprint && revocations?.revokedContentFingerprints?.includes(contentFingerprint)) {
+    throw new Error(
+      `Renewal refused: content fingerprint "${contentFingerprint}" is revoked (revocation bypass via releaseId/version/sequence rename blocked)`,
+    );
+  }
+  if (manifestHash && revocations?.revokedManifestHashes?.includes(manifestHash)) {
+    throw new Error(`Renewal refused: manifest hash "${manifestHash}" is revoked and cannot be extended`);
   }
 }
 
@@ -328,7 +383,7 @@ export function nextCasReleaseId(oldReleaseId, nextVersion, nextSequence) {
   return `${prefix}-${nextVersion}-r${nextSequence}`;
 }
 
-function runtimeContentFingerprint(body) {
+export function runtimeContentFingerprint(body) {
   return sha256Hex(
     Buffer.from(
       canonicalJson({
@@ -345,6 +400,26 @@ function runtimeContentFingerprint(body) {
         configuration: body.configuration,
         helper: body.helper,
         acquisition: body.acquisition,
+      }),
+      'utf8',
+    ),
+  );
+}
+
+export function packContentFingerprint(manifest, server) {
+  const files = Array.isArray(manifest?.files)
+    ? [...manifest.files]
+        .map((f) => ({ path: f.path, size: f.size, sha256: f.sha256 }))
+        .sort((a, b) => a.path.localeCompare(b.path))
+    : [];
+  return sha256Hex(
+    Buffer.from(
+      canonicalJson({
+        files,
+        plugins: server?.plugins ?? [],
+        archives: server?.archives ?? [],
+        runtime: server?.runtime ?? '',
+        skseVersion: server?.skseVersion ?? '',
       }),
       'utf8',
     ),
@@ -432,6 +507,15 @@ export function buildRenewedRuntimeEnvelope(
   }
 
   const beforeFingerprint = runtimeContentFingerprint(oldBody);
+  const sourceManifestHash = sha256Hex(Buffer.from(oldEnv.payloadBase64, 'base64'));
+  assertAuthorizedForRenewal({
+    keyId: oldEnv.keyId,
+    contentFingerprint: beforeFingerprint,
+    manifestHash: sourceManifestHash,
+    revocations,
+    trustKeys,
+    nowMs,
+  });
   const nextBody = structuredClone(oldBody);
   const prevCreated = Date.parse(oldBody.createdAt);
   const nextCreated = Math.max(nowMs, Number.isFinite(prevCreated) ? prevCreated + 1000 : nowMs);
@@ -472,13 +556,29 @@ export function buildRenewedRuntimeEnvelope(
   };
 }
 
-function casContentFingerprint(payload) {
+export function casContentFingerprint(payload) {
+  const files = Array.isArray(payload?.files)
+    ? [...payload.files]
+        .map((f) => ({
+          path: f.path,
+          sha256: f.sha256,
+          size: f.size,
+          encoding: f.encoding,
+          transportSha256: f.transportSha256,
+          transportSize: f.transportSize,
+          ownership: f.ownership,
+          deletePolicy: f.deletePolicy,
+          blobPath: f.blobPath,
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path))
+    : [];
+  const removedPaths = Array.isArray(payload?.removedPaths) ? [...payload.removedPaths].sort() : [];
   return sha256Hex(
     Buffer.from(
       canonicalJson({
-        files: payload.files,
-        removedPaths: payload.removedPaths,
-        minimumLauncherVersion: payload.minimumLauncherVersion,
+        files,
+        removedPaths,
+        minimumLauncherVersion: payload?.minimumLauncherVersion ?? '',
       }),
       'utf8',
     ),
@@ -510,9 +610,15 @@ export function buildRenewedCasManifest(
     );
   }
 
+  const beforeFingerprint = casContentFingerprint(oldPayload);
+  const sourceManifestHash = sha256Hex(Buffer.from(canonicalJson(oldPayload), 'utf8'));
   assertAuthorizedForRenewal({
     keyId: oldEnvelope.keyId,
     releaseId: oldPayload.releaseId,
+    version: oldPayload.version,
+    sequence: oldPayload.sequence,
+    contentFingerprint: beforeFingerprint,
+    manifestHash: sourceManifestHash,
     revocations,
     trustKeys,
     nowMs,
@@ -524,7 +630,6 @@ export function buildRenewedCasManifest(
     validateCas(oldEnvelope, { nowMs: sourceVerifyNow });
   }
 
-  const beforeFingerprint = casContentFingerprint(oldPayload);
   const nextSequence = oldPayload.sequence + 1;
   const nextVersion = bumpPatchSemver(oldPayload.version);
   const nextReleaseId = nextCasReleaseId(oldPayload.releaseId, nextVersion, nextSequence);
@@ -532,6 +637,9 @@ export function buildRenewedCasManifest(
   assertAuthorizedForRenewal({
     keyId: oldEnvelope.keyId,
     releaseId: nextReleaseId,
+    version: nextVersion,
+    sequence: nextSequence,
+    contentFingerprint: beforeFingerprint,
     revocations,
     trustKeys,
     nowMs,
@@ -631,4 +739,530 @@ export function verifyPublishedReadback({ expectedSha256, actualBytes, parseAndV
   const parsed = JSON.parse(actualBytes.toString('utf8'));
   const validated = parseAndValidate ? parseAndValidate(parsed) : parsed;
   return { sha256: actualSha, validated };
+}
+
+export const REMOTE_LOCK_KEY = 'ops/metadata-renewal.lock.json';
+
+function isPreconditionError(err) {
+  const code = String(err?.name ?? err?.Code ?? err?.code ?? '');
+  const status = err?.$metadata?.httpStatusCode ?? err?.statusCode ?? err?.status;
+  return (
+    status === 412 ||
+    status === 409 ||
+    code === 'PreconditionFailed' ||
+    code === 'ConditionalRequestConflict' ||
+    code === 'EntityAlreadyExists'
+  );
+}
+
+/**
+ * Cross-runner distributed concurrency lease backed by R2/S3 conditional writes
+ * (`IfNoneMatch: '*'` on initial claim, `IfMatch: existingETag` on stale-lease takeover).
+ * Prevents Local Owner CLI and GitHub Actions runners from publishing simultaneously.
+ */
+export async function acquireRemoteRenewalLease({
+  store,
+  key = REMOTE_LOCK_KEY,
+  runnerId = `${process.env.GITHUB_ACTIONS === 'true' ? 'github-actions' : 'local'}:${os.hostname()}:${process.pid}`,
+  mode = 'renew',
+  leaseTtlMs = 15 * 60_000,
+  nowMs = Date.now(),
+  nowFn = () => Date.now(),
+}) {
+  if (!store || typeof store.get !== 'function' || typeof store.put !== 'function' || typeof store.del !== 'function') {
+    throw new Error('Remote renewal lease requires a valid object store adapter { get, put, del }');
+  }
+  const ownerToken = crypto.randomUUID();
+  const makeRecord = () =>
+    Buffer.from(
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          token: ownerToken,
+          runnerId,
+          mode,
+          acquiredAt: new Date(nowMs).toISOString(),
+          acquiredAtMs: nowMs,
+          expiresAt: new Date(nowMs + leaseTtlMs).toISOString(),
+          expiresAtMs: nowMs + leaseTtlMs,
+        },
+        null,
+        2,
+      ) + '\n',
+      'utf8',
+    );
+
+  const leaseBody = makeRecord();
+  let acquiredEtag = null;
+
+  try {
+    const res = await store.put(key, leaseBody, {
+      ifNoneMatch: '*',
+      contentType: 'application/json',
+      cacheControl: 'no-store',
+    });
+    acquiredEtag = res?.etag ?? null;
+  } catch (err) {
+    if (!isPreconditionError(err)) throw err;
+    const existing = await store.get(key);
+    if (!existing) {
+      throw new Error(`Cross-runner lease race at ${key}: lock disappeared during contention; retry safely`);
+    }
+    let parsed = null;
+    try {
+      parsed = JSON.parse(existing.body.toString('utf8'));
+    } catch {
+      throw new Error(`Cross-runner lease at ${key} is unreadable/corrupt; manual inspection required`);
+    }
+    if (typeof parsed?.expiresAtMs !== 'number' || !Number.isFinite(parsed.expiresAtMs)) {
+      throw new Error(`Cross-runner lease at ${key} has invalid expiresAtMs; refusing takeover`);
+    }
+    if (parsed.expiresAtMs > nowMs) {
+      throw new Error(
+        `Cross-runner metadata renewal lease already held by runner="${String(parsed.runnerId ?? 'unknown')}" mode="${String(parsed.mode ?? 'unknown')}" until ${String(parsed.expiresAt ?? 'unknown')}`,
+      );
+    }
+    if (!existing.etag) {
+      throw new Error(`Cross-runner stale lease at ${key} missing ETag for safe CAS takeover`);
+    }
+    // Atomic CAS takeover using IfMatch on the observed stale ETag so two contenders cannot both win.
+    try {
+      const takeover = await store.put(key, leaseBody, {
+        ifMatch: existing.etag,
+        contentType: 'application/json',
+        cacheControl: 'no-store',
+      });
+      acquiredEtag = takeover?.etag ?? null;
+    } catch (takeoverErr) {
+      if (isPreconditionError(takeoverErr)) {
+        throw new Error(`Cross-runner stale-lease takeover lost CAS race at ${key}; another runner acquired the lease`);
+      }
+      throw takeoverErr;
+    }
+  }
+
+  let released = false;
+  return {
+    key,
+    ownerToken,
+    runnerId,
+    etag: acquiredEtag,
+    async release() {
+      if (released) return;
+      released = true;
+      try {
+        const current = await store.get(key);
+        if (!current) return;
+        const parsed = JSON.parse(current.body.toString('utf8'));
+        // Never delete a lease we no longer own or that has already expired (prevents TOCTOU deletion of a successor's takeover).
+        if (
+          parsed?.token === ownerToken &&
+          typeof parsed?.expiresAtMs === 'number' &&
+          parsed.expiresAtMs > nowFn()
+        ) {
+          await store.del(key, current.etag ? { ifMatch: current.etag } : undefined);
+        }
+      } catch {
+        // Never delete a lease we cannot prove we still actively own.
+      }
+    },
+  };
+}
+
+/**
+ * Classifies all 5 Frostveil metadata classes cleanly, separating NOT_ACTIVE (healthy when
+ * intentionally inactive, e.g. no active pre-download or pre-public-release launcher updater)
+ * from FAILED (tampered, revoked, pointer mismatch, or 5xx/network error).
+ */
+export function summarizeFiveClassHealth(surfaces, { remoteOnly = false } = {}) {
+  const normalize = (surface, { optional = false } = {}) => {
+    if (!surface) return optional ? 'NOT_ACTIVE' : 'FAILED';
+    const st = surface.status;
+    if (st === 'NOT_ACTIVE') return 'NOT_ACTIVE';
+    if (st === 'OK' || st === 'EXPIRING_SOON' || st === 'EXPIRED' || st === 'REVOKED') return st;
+    return 'FAILED';
+  };
+
+  const r2RuntimeState = normalize(surfaces.r2Runtime);
+  const localRuntimeState = remoteOnly ? r2RuntimeState : normalize(surfaces.localRuntime);
+  let runtimeClassState = r2RuntimeState;
+  if ([localRuntimeState, r2RuntimeState].includes('FAILED')) runtimeClassState = 'FAILED';
+  else if ([localRuntimeState, r2RuntimeState].includes('REVOKED')) runtimeClassState = 'REVOKED';
+  else if ([localRuntimeState, r2RuntimeState].includes('EXPIRED')) runtimeClassState = 'EXPIRED';
+  else if ([localRuntimeState, r2RuntimeState].includes('EXPIRING_SOON')) runtimeClassState = 'EXPIRING_SOON';
+  else if (!remoteOnly && surfaces.r2Runtime?.matchesLocal === false) runtimeClassState = 'EXPIRING_SOON';
+
+  const classes = {
+    runtimePolicy: runtimeClassState,
+    serverPack: normalize(surfaces.distributionPack),
+    casManifest: normalize(surfaces.r2CasManifest),
+    predownloadManifest: normalize(surfaces.r2PredownloadManifest, { optional: true }),
+    launcherUpdateMetadata: normalize(surfaces.launcherUpdate, { optional: true }),
+  };
+
+  const hardFailure = Object.values(classes).some((s) => s === 'FAILED' || s === 'REVOKED');
+  const needsRenewal = {
+    runtime:
+      classes.runtimePolicy === 'EXPIRING_SOON' ||
+      classes.runtimePolicy === 'EXPIRED' ||
+      (!remoteOnly && surfaces.r2Runtime?.matchesLocal === false),
+    pack: classes.serverPack === 'EXPIRING_SOON' || classes.serverPack === 'EXPIRED',
+    cas: classes.casManifest === 'EXPIRING_SOON' || classes.casManifest === 'EXPIRED',
+    predownload: classes.predownloadManifest === 'EXPIRING_SOON' || classes.predownloadManifest === 'EXPIRED',
+    launcherUpdate:
+      classes.launcherUpdateMetadata === 'EXPIRING_SOON' || classes.launcherUpdateMetadata === 'EXPIRED',
+  };
+
+  const exitCode = hardFailure
+    ? 1
+    : needsRenewal.runtime ||
+        needsRenewal.pack ||
+        needsRenewal.cas ||
+        needsRenewal.predownload ||
+        needsRenewal.launcherUpdate
+      ? 2
+      : 0;
+
+  return { classes, needsRenewal, hardFailure, exitCode };
+}
+
+/**
+ * Reconciles GitHub releases before Pack renewal publication:
+ * - Cleans up orphaned DRAFT releases matching `nextTag` left behind by an interrupted prior run.
+ * - Fails closed with `REMOTE_STATE_DRIFT` if a PUBLISHED release for `nextTag` already exists.
+ */
+export async function reconcilePackDraftReleases({ recentReleases, nextTag, deleteDraft }) {
+  const cleanedDraftIds = [];
+  for (const existing of recentReleases ?? []) {
+    if (existing?.tag_name === nextTag) {
+      if (existing.draft) {
+        await deleteDraft(existing.id);
+        cleanedDraftIds.push(existing.id);
+      } else {
+        throw new Error(`REMOTE_STATE_DRIFT: published GitHub release ${nextTag} already exists`);
+      }
+    }
+  }
+  return { cleanedDraftIds };
+}
+
+/**
+ * Idempotent Runtime Policy renewal workflow with:
+ * - Pre-publish remote state verification (ALREADY_FRESH skip / REMOTE_STATE_DRIFT abort)
+ * - Dry-run zero-mutation guarantee
+ * - R2 publish + HTTPS readback verification BEFORE atomic local write
+ */
+export async function executeRuntimeRenewalWorkflow({
+  localBytes,
+  fetchRemoteBytes,
+  putRemoteObject,
+  writeLocalBytes,
+  privateKey,
+  renewDays = 7,
+  warnHours = METADATA_POLICY_BOUNDS.defaultRuntimePackWarnHours,
+  force = false,
+  dryRun = false,
+  skipR2 = false,
+  nowMs = Date.now(),
+  revocations,
+  trustKeys,
+  validateRuntime,
+}) {
+  const oldLocalEnv = JSON.parse(localBytes.toString('utf8'));
+  const oldLocalSha = sha256Hex(localBytes);
+
+  // Inspect live remote state BEFORE signing/publishing to prevent double-publish or silent drift
+  let sourceEnv = oldLocalEnv;
+  let observedRemoteSha = null;
+  if (!skipR2 && fetchRemoteBytes) {
+    const remoteBytes = await fetchRemoteBytes();
+    if (remoteBytes) {
+      observedRemoteSha = sha256Hex(remoteBytes);
+      const remoteEnv = JSON.parse(remoteBytes.toString('utf8'));
+      const remoteBody = verifyRuntimeEnvelopeSignature(remoteEnv, trustKeys, { nowMs });
+      const remoteExpiry = formatExpiryStatus(remoteBody.expiresAt, { nowMs, warnHours });
+      if (!force && remoteExpiry.status === 'OK') {
+        const localMatches = observedRemoteSha === oldLocalSha;
+        // If remote was already renewed by another runner and local is behind, converge local cleanly on live run
+        if (!dryRun && !localMatches && writeLocalBytes) {
+          if (validateRuntime) validateRuntime(remoteEnv);
+          await writeLocalBytes(remoteBytes);
+        }
+        return {
+          status: 'ALREADY_FRESH',
+          dryRun,
+          skippedPublish: true,
+          putRequests: { total: 0, keys: [] },
+          localSyncedFromRemote: !dryRun && !localMatches && Boolean(writeLocalBytes),
+          sha256: observedRemoteSha,
+          expiresAt: remoteBody.expiresAt,
+          hoursRemaining: remoteExpiry.hoursRemaining,
+        };
+      }
+      sourceEnv = remoteEnv;
+    }
+  }
+
+  const renewed = buildRenewedRuntimeEnvelope(sourceEnv, {
+    privateKey,
+    renewDays,
+    nowMs,
+    revocations,
+    trustKeys,
+    validateRuntime,
+  });
+
+  if (dryRun) {
+    return {
+      status: 'DRY_RUN_READY',
+      dryRun: true,
+      putRequests: { total: 0, keys: [] },
+      createdAt: renewed.createdAt,
+      expiresAt: renewed.expiresAt,
+      sha256: renewed.sha256,
+      inventoryHashBefore: renewed.contentFingerprint,
+      inventoryHashAfter: renewed.contentFingerprint,
+    };
+  }
+
+  const putKeys = [];
+  if (!skipR2) {
+    // Re-check remote state right before publish to detect concurrent drift
+    if (fetchRemoteBytes && observedRemoteSha !== null) {
+      const latestBeforePut = await fetchRemoteBytes();
+      const latestSha = latestBeforePut ? sha256Hex(latestBeforePut) : null;
+      if (latestSha !== observedRemoteSha) {
+        throw new Error(
+          `REMOTE_STATE_DRIFT: remote runtime/steam-1170.json changed before publish (expected ${observedRemoteSha}, observed ${String(latestSha)})`,
+        );
+      }
+    }
+    await putRemoteObject('runtime/steam-1170.json', renewed.bytes, {
+      contentType: 'application/json',
+      cacheControl: 'no-cache',
+    });
+    putKeys.push('runtime/steam-1170.json');
+
+    const readbackBytes = await fetchRemoteBytes();
+    assert.ok(readbackBytes, 'R2 runtime readback returned empty/404');
+    verifyPublishedReadback({
+      expectedSha256: renewed.sha256,
+      actualBytes: readbackBytes,
+      parseAndValidate: (parsed) => (validateRuntime ? validateRuntime(parsed) : parsed),
+      label: 'R2 runtime/steam-1170.json',
+    });
+  }
+
+  if (writeLocalBytes) {
+    await writeLocalBytes(renewed.bytes);
+  }
+
+  return {
+    status: 'RUNTIME_RENEWED_AND_VERIFIED',
+    dryRun: false,
+    putRequests: { total: putKeys.length, keys: putKeys },
+    createdAt: renewed.createdAt,
+    expiresAt: renewed.expiresAt,
+    sha256: renewed.sha256,
+    inventoryHashBefore: renewed.contentFingerprint,
+    inventoryHashAfter: renewed.contentFingerprint,
+  };
+}
+
+/**
+ * Idempotent CAS Manifest expiry renewal workflow with:
+ * - Pre-publish remote pointer & manifest verification (ALREADY_FRESH skip / REMOTE_STATE_DRIFT abort)
+ * - Hard guard prohibiting ANY `cas/blobs/` PUT (zero blob re-uploads)
+ * - Exact PUT request accounting (manifest PUT #1 -> readback -> conditional pointer PUT #2 -> readback)
+ * - Explicit inventoryHashBefore === inventoryHashAfter proof
+ */
+export async function executeCasRenewalWorkflow({
+  casPointerName = 'latest.json',
+  fetchCurrentCas,
+  putRemoteObject,
+  fetchReadbackBytes,
+  privateKey,
+  renewDays,
+  warnHours = METADATA_POLICY_BOUNDS.defaultCasWarnHours,
+  force = false,
+  dryRun = false,
+  nowMs = Date.now(),
+  revocations,
+  trustKeys,
+  revokedReleaseIds = [],
+  validateCas,
+}) {
+  validateCasPointerName(casPointerName);
+  const current = await fetchCurrentCas();
+  assert.ok(current?.ok, `Failed to load current CAS manifest: ${JSON.stringify(current)}`);
+
+  const rawExp = current.envelope?.payload?.expiresAt;
+  const sourceVerifyNow = Math.min(nowMs, Date.parse(rawExp) - 1000);
+  const verifiedSource = validateCas
+    ? validateCas(current.envelope, {
+        nowMs: sourceVerifyNow,
+        expectedChannel: current.pointer.channel ?? 'stable',
+      })
+    : null;
+
+  if (verifiedSource) {
+    assert.equal(
+      verifiedSource.manifestSha256,
+      current.pointer.manifestSha256,
+      'Current CAS pointer manifestSha256 disagrees with verified manifest payload',
+    );
+    assert.equal(
+      verifiedSource.envelope.payload.releaseId,
+      current.pointer.releaseId,
+      'Current CAS pointer releaseId disagrees with manifest',
+    );
+    assert.equal(
+      verifiedSource.envelope.payload.sequence,
+      current.pointer.sequence,
+      'Current CAS pointer sequence disagrees with manifest',
+    );
+  }
+
+  const inventoryHashBefore = casContentFingerprint(current.envelope.payload);
+  const currentExpiry = formatExpiryStatus(rawExp, { nowMs, warnHours });
+  if (!force && currentExpiry.status === 'OK') {
+    return {
+      status: 'ALREADY_FRESH',
+      dryRun,
+      skippedPublish: true,
+      releaseId: current.pointer.releaseId,
+      sequence: current.pointer.sequence,
+      expiresAt: rawExp,
+      hoursRemaining: currentExpiry.hoursRemaining,
+      inventoryHashBefore,
+      inventoryHashAfter: inventoryHashBefore,
+      blobsReuploaded: 0,
+      putRequests: { total: 0, manifestPuts: 0, pointerPuts: 0, blobPuts: 0, keys: [] },
+    };
+  }
+
+  const renewed = buildRenewedCasManifest(current.envelope, {
+    privateKey,
+    renewDays,
+    nowMs,
+    revocations: {
+      ...(revocations ?? {}),
+      revokedReleaseIds: [...(revocations?.revokedReleaseIds ?? []), ...revokedReleaseIds],
+    },
+    trustKeys,
+    validateCas,
+  });
+
+  assert.equal(
+    renewed.contentFingerprint,
+    inventoryHashBefore,
+    'CAS inventory hash drifted during metadata-only renewal',
+  );
+
+  if (dryRun) {
+    return {
+      status: 'DRY_RUN_READY',
+      dryRun: true,
+      previousReleaseId: renewed.previousReleaseId,
+      previousSequence: renewed.previousSequence,
+      releaseId: renewed.releaseId,
+      version: renewed.version,
+      sequence: renewed.sequence,
+      channel: renewed.channel,
+      createdAt: renewed.createdAt,
+      expiresAt: renewed.expiresAt,
+      fileCount: renewed.fileCount,
+      blobsReuploaded: 0,
+      inventoryHashBefore,
+      inventoryHashAfter: renewed.contentFingerprint,
+      manifestPayloadSha256: renewed.manifestPayloadSha256,
+      putRequests: { total: 0, manifestPuts: 0, pointerPuts: 0, blobPuts: 0, keys: [] },
+    };
+  }
+
+  // Re-verify live remote pointer BEFORE writing to catch concurrent publication drift
+  const beforePutCheck = await fetchCurrentCas();
+  if (
+    !beforePutCheck?.ok ||
+    beforePutCheck.pointer.releaseId !== current.pointer.releaseId ||
+    beforePutCheck.pointer.sequence !== current.pointer.sequence ||
+    beforePutCheck.pointer.manifestSha256 !== current.pointer.manifestSha256
+  ) {
+    throw new Error(
+      `REMOTE_STATE_DRIFT: CAS pointer changed before publish (expected seq=${current.pointer.sequence} ${current.pointer.releaseId}, observed seq=${String(beforePutCheck?.pointer?.sequence)} ${String(beforePutCheck?.pointer?.releaseId)})`,
+    );
+  }
+
+  const manifestKey = `cas/${renewed.manifestRelPath}`;
+  const pointerKey = `cas/${casPointerName}`;
+  const putKeys = [];
+  const safePut = async (key, bytes, opts) => {
+    if (key.startsWith('cas/blobs/') || key.includes('/blobs/')) {
+      throw new Error(`POLICY_VIOLATION: CAS metadata renewal attempted forbidden blob upload: ${key}`);
+    }
+    await putRemoteObject(key, bytes, opts);
+    putKeys.push(key);
+  };
+
+  // Step 1: Upload immutable manifest ONLY (if this or readback fails, live pointer stays 100% untouched)
+  await safePut(manifestKey, renewed.manifestBytes, {
+    contentType: 'application/json',
+    cacheControl: 'public, max-age=300',
+  });
+
+  // Step 2: Verify immutable manifest readback BEFORE promoting pointer
+  const manReadbackBytes = await fetchReadbackBytes(manifestKey, renewed.manifestRelPath);
+  verifyPublishedReadback({
+    expectedSha256: renewed.manifestFileSha256,
+    actualBytes: manReadbackBytes,
+    parseAndValidate: (parsed) =>
+      validateCas ? validateCas(parsed, { nowMs: Date.parse(renewed.createdAt), expectedChannel: renewed.channel }) : parsed,
+    label: manifestKey,
+  });
+
+  // Step 3: Atomically promote pointer (using conditional IfMatch if pointer ETag was observed)
+  await safePut(pointerKey, renewed.pointerBytes, {
+    contentType: 'application/json',
+    cacheControl: 'no-cache',
+    ...(current.pointerEtag ? { ifMatch: current.pointerEtag } : {}),
+  });
+
+  // Step 4: Verify live pointer readback
+  const ptrReadbackBytes = await fetchReadbackBytes(pointerKey, casPointerName);
+  verifyPublishedReadback({
+    expectedSha256: renewed.pointerSha256,
+    actualBytes: ptrReadbackBytes,
+    parseAndValidate: (p) => {
+      assert.equal(p.releaseId, renewed.releaseId);
+      assert.equal(p.sequence, renewed.sequence);
+      assert.equal(p.manifestSha256, renewed.manifestPayloadSha256);
+      return p;
+    },
+    label: pointerKey,
+  });
+
+  return {
+    status: 'CAS_RENEWED_AND_VERIFIED',
+    dryRun: false,
+    previousReleaseId: renewed.previousReleaseId,
+    previousSequence: renewed.previousSequence,
+    releaseId: renewed.releaseId,
+    version: renewed.version,
+    sequence: renewed.sequence,
+    channel: renewed.channel,
+    createdAt: renewed.createdAt,
+    expiresAt: renewed.expiresAt,
+    fileCount: renewed.fileCount,
+    blobsReuploaded: 0,
+    inventoryHashBefore,
+    inventoryHashAfter: renewed.contentFingerprint,
+    manifestSha256: renewed.manifestPayloadSha256,
+    putRequests: {
+      total: putKeys.length,
+      manifestPuts: 1,
+      pointerPuts: 1,
+      blobPuts: 0,
+      keys: putKeys,
+    },
+  };
 }

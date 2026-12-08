@@ -15,11 +15,15 @@ import {
   bumpPatchSemver,
   canonicalJson,
   CAS_SIGNING_DOMAIN,
+  casContentFingerprint,
   formatExpiryStatus,
   loadRevocationPolicy,
   METADATA_POLICY_BOUNDS,
+  packContentFingerprint,
   resolveSafeCasManifestUrl,
+  runtimeContentFingerprint,
   sha256Hex,
+  summarizeFiveClassHealth,
   validateCasPointerName,
   validateRevocationPolicy,
   verifyPublishedReadback,
@@ -41,6 +45,7 @@ const compiled = buildSync({
       "export { validateServerProfile } from './src/main/modpack/schema';",
       "export { VersionLedger } from './src/main/distribution/policy';",
       "export { verifyCasManifest, CasManifestLedger } from './src/main/cas/manifest';",
+      "export { signLauncherUpdateManifest, authenticateLauncherUpdate, LauncherUpdateLedger, LAUNCHER_MANIFEST_ASSET } from './src/main/update-integrity';",
     ].join('\n'),
     resolveDir: repoRoot,
   },
@@ -56,8 +61,17 @@ new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(
   mod,
   mod.exports,
 );
-const { authenticateRuntimeCohort, validateServerProfile, VersionLedger, verifyCasManifest, CasManifestLedger } =
-  mod.exports;
+const {
+  authenticateRuntimeCohort,
+  validateServerProfile,
+  VersionLedger,
+  verifyCasManifest,
+  CasManifestLedger,
+  signLauncherUpdateManifest,
+  authenticateLauncherUpdate,
+  LauncherUpdateLedger,
+  LAUNCHER_MANIFEST_ASSET,
+} = mod.exports;
 
 function makeDisposableKeypair(keyId = 'disposable-test-key-2026', expiresAt = '2028-01-01T00:00:00.000Z') {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -562,8 +576,268 @@ test('M0-A2: Phase B Freshness & Revocation envelope enforces brand, expiry, act
     /rollback/i,
   );
 
-  // Expiry status formatting
+  // Expiry status formatting (inclusive <= warnHours threshold: 96h runtime/pack, 336h CAS)
   assert.equal(formatExpiryStatus(new Date(nowMs - 1000).toISOString(), { nowMs }).status, 'EXPIRED');
-  assert.equal(formatExpiryStatus(new Date(nowMs + 10 * 3_600_000).toISOString(), { nowMs, warnHours: 48 }).status, 'EXPIRING_SOON');
-  assert.equal(formatExpiryStatus(new Date(nowMs + 100 * 3_600_000).toISOString(), { nowMs, warnHours: 48 }).status, 'OK');
+  assert.equal(formatExpiryStatus(new Date(nowMs + 96 * 3_600_000).toISOString(), { nowMs, warnHours: 96 }).status, 'EXPIRING_SOON');
+  assert.equal(formatExpiryStatus(new Date(nowMs + 97 * 3_600_000).toISOString(), { nowMs, warnHours: 96 }).status, 'OK');
+  assert.equal(formatExpiryStatus(new Date(nowMs + 336 * 3_600_000).toISOString(), { nowMs, warnHours: 336 }).status, 'EXPIRING_SOON');
+  assert.equal(formatExpiryStatus(new Date(nowMs + 337 * 3_600_000).toISOString(), { nowMs, warnHours: 336 }).status, 'OK');
+});
+
+test('M0-Item2/5: Strict 7d boundary and Revocation Bypass defense across releaseId, sequence, version, and contentFingerprint', () => {
+  const kp = makeDisposableKeypair();
+  const nowMs = Date.now();
+  const oldRuntime = makeSignedRuntimeFixture(kp, {
+    createdAt: new Date(nowMs - 5 * 86_400_000).toISOString(),
+    expiresAt: new Date(nowMs + 2 * 86_400_000).toISOString(),
+  });
+  for (const badDays of [0, -1, 7.5, 8, 90, Number.NaN]) {
+    assert.throws(
+      () => buildRenewedRuntimeEnvelope(oldRuntime, { privateKey: kp.privateKey, renewDays: badDays, nowMs, trustKeys: kp.runtimeTrustKeys }),
+      /hard limit/i,
+      `renewDays=${String(badDays)} must fail closed`,
+    );
+  }
+
+  // Revocation bypass test 1: CAS payload revoked by contentFingerprint cannot be bypassed by changing releaseId, version, or sequence!
+  const casEnv1 = makeSignedCasFixture(kp, {
+    releaseId: 'frostveil-modpack-1.0.22',
+    version: '1.0.22',
+    sequence: 1,
+    createdAt: new Date(nowMs - 86_400_000).toISOString(),
+    expiresAt: new Date(nowMs + 86_400_000).toISOString(),
+  });
+  const compromisedFp = casContentFingerprint(casEnv1.payload);
+  const renamedCasEnv = makeSignedCasFixture(kp, {
+    releaseId: 'frostveil-modpack-9.9.9-clean-looking',
+    version: '9.9.9',
+    sequence: 99,
+    createdAt: new Date(nowMs - 86_400_000).toISOString(),
+    expiresAt: new Date(nowMs + 86_400_000).toISOString(),
+  });
+  assert.equal(casContentFingerprint(renamedCasEnv.payload), compromisedFp);
+  const fpRevocations = validateRevocationPolicy({
+    schemaVersion: 1,
+    revokedContentFingerprints: [compromisedFp],
+  });
+  assert.throws(
+    () =>
+      buildRenewedCasManifest(renamedCasEnv, {
+        privateKey: kp.privateKey,
+        renewDays: 90,
+        nowMs,
+        revocations: fpRevocations,
+        trustKeys: kp.casTrustKeys,
+      }),
+    /content fingerprint.*revoked/i,
+  );
+
+  // Revocation bypass test 2: CAS revoked by version or sequence fails closed
+  const verSeqRevocations = validateRevocationPolicy({
+    schemaVersion: 1,
+    revokedPackVersions: ['9.9.9'],
+    revokedSequences: [99],
+  });
+  assert.throws(
+    () =>
+      buildRenewedCasManifest(renamedCasEnv, {
+        privateKey: kp.privateKey,
+        renewDays: 90,
+        nowMs,
+        revocations: verSeqRevocations,
+        trustKeys: kp.casTrustKeys,
+      }),
+    /revoked/i,
+  );
+
+  // Revocation bypass test 3: Runtime Policy revoked by contentFingerprint fails closed
+  const oldBody = JSON.parse(Buffer.from(oldRuntime.payloadBase64, 'base64').toString('utf8'));
+  const rtFp = runtimeContentFingerprint(oldBody);
+  assert.throws(
+    () =>
+      buildRenewedRuntimeEnvelope(oldRuntime, {
+        privateKey: kp.privateKey,
+        renewDays: 7,
+        nowMs,
+        revocations: validateRevocationPolicy({ schemaVersion: 1, revokedContentFingerprints: [rtFp] }),
+        trustKeys: kp.runtimeTrustKeys,
+      }),
+    /content fingerprint.*revoked/i,
+  );
+
+  // Revocation bypass test 4: Pack contentFingerprint matches even after version/tag bump
+  const packFpBefore = packContentFingerprint(
+    { files: [{ path: 'a.esp', size: 10, sha256: 'a'.repeat(64) }] },
+    { plugins: ['Skyrim.esm'], archives: [], runtime: '1.6.1170.0', skseVersion: '2.2.6.0' },
+  );
+  const packFpAfterBump = packContentFingerprint(
+    { files: [{ path: 'a.esp', size: 10, sha256: 'a'.repeat(64) }] },
+    { plugins: ['Skyrim.esm'], archives: [], runtime: '1.6.1170.0', skseVersion: '2.2.6.0' },
+  );
+  assert.equal(packFpAfterBump, packFpBefore);
+  assert.throws(
+    () =>
+      assertAuthorizedForRenewal({
+        keyId: kp.keyId,
+        packVersion: '9.9.9',
+        contentFingerprint: packFpAfterBump,
+        revocations: validateRevocationPolicy({ schemaVersion: 1, revokedContentFingerprints: [packFpBefore] }),
+        trustKeys: kp.runtimeTrustKeys,
+        nowMs,
+      }),
+    /content fingerprint.*revoked/i,
+  );
+});
+
+test('M0-Item9: Production LauncherUpdateLedger enforces 90d TTL, anti-rollback downgrade, and same-version mutation refusal', async () => {
+  const kp = makeDisposableKeypair('disposable-launcher-update-2026', '2028-01-01T00:00:00.000Z');
+  const nowMs = Date.now();
+  const source = {
+    mode: 'disposable-test',
+    owner: 'kaktv2016',
+    repo: 'frostveil-launcher',
+    channel: 'stable',
+    keys: {
+      [kp.keyId]: {
+        publicKey: kp.publicKeyPem,
+        environment: 'test',
+        revoked: false,
+        expiresAt: '2028-01-01T00:00:00.000Z',
+      },
+    },
+  };
+
+  const makeReleaseBundle = (ver, installerBytes, ttlDays = 90) => {
+    const sha256 = sha256Hex(installerBytes);
+    const sha512 = crypto.createHash('sha512').update(installerBytes).digest('base64');
+    const manifest = {
+      schemaVersion: 1,
+      keyId: kp.keyId,
+      owner: 'kaktv2016',
+      repo: 'frostveil-launcher',
+      tag: `v${ver}`,
+      version: ver,
+      channel: 'stable',
+      minimumLauncherVersion: '0.2.0',
+      publishedAt: new Date(nowMs - 60_000).toISOString(),
+      expiresAt: new Date(nowMs + ttlDays * 86_400_000).toISOString(),
+      releaseNotes: `Release ${ver}`,
+      installer: {
+        assetId: 5001,
+        assetName: `SkyrimRPLauncher-${ver}-x64.exe`,
+        size: installerBytes.length,
+        sha512,
+        sha256,
+      },
+    };
+    const envelope = signLauncherUpdateManifest(manifest, kp.privateKey);
+    const release = {
+      id: 100,
+      tag_name: `v${ver}`,
+      draft: false,
+      prerelease: false,
+      published_at: manifest.publishedAt,
+      body: manifest.releaseNotes,
+      assets: [
+        { id: 5000, name: LAUNCHER_MANIFEST_ASSET, size: 1024, state: 'uploaded', digest: null },
+        { id: 5001, name: manifest.installer.assetName, size: installerBytes.length, state: 'uploaded', digest: `sha256:${sha256}` },
+      ],
+    };
+    return { envelope, release };
+  };
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'fv-m0-lu-ledger-'));
+  try {
+    const ledger = new LauncherUpdateLedger(tmp);
+
+    // 1. Valid 90-day Launcher Update v0.2.1 accepted by real authenticateLauncherUpdate + LauncherUpdateLedger
+    const b1 = makeReleaseBundle('0.2.1', Buffer.from('MZ-installer-0.2.1'), 90);
+    const auth1 = authenticateLauncherUpdate(b1.envelope, source, b1.release, '0.2.0', () => nowMs);
+    await ledger.accept(auth1);
+
+    // 2. Same-version payload mutation (0.2.1 with different installer bytes) MUST throw ERR_UPDATER_SAME_VERSION_MUTATION
+    const b1Mutated = makeReleaseBundle('0.2.1', Buffer.from('MZ-installer-0.2.1-tampered'), 90);
+    const auth1Mutated = authenticateLauncherUpdate(b1Mutated.envelope, source, b1Mutated.release, '0.2.0', () => nowMs);
+    await assert.rejects(() => ledger.check(auth1Mutated), (err) => err?.code === 'ERR_UPDATER_SAME_VERSION_MUTATION');
+
+    // 3. Downgrade (0.2.0 after 0.2.1 recorded) MUST throw ERR_UPDATER_DOWNGRADE
+    const b0 = makeReleaseBundle('0.2.0', Buffer.from('MZ-installer-0.2.0'), 90);
+    const auth0 = authenticateLauncherUpdate(b0.envelope, source, b0.release, '0.2.0', () => nowMs);
+    await assert.rejects(() => ledger.check(auth0), (err) => err?.code === 'ERR_UPDATER_DOWNGRADE');
+
+    // 4. Forward upgrade (0.2.2, 90d TTL) succeeds cleanly
+    const b2 = makeReleaseBundle('0.2.2', Buffer.from('MZ-installer-0.2.2'), 90);
+    const auth2 = authenticateLauncherUpdate(b2.envelope, source, b2.release, '0.2.1', () => nowMs);
+    await ledger.accept(auth2);
+
+    // 5. Expired launcher update manifest fails closed with ERR_UPDATER_EXPIRED_KEY
+    assert.throws(
+      () => authenticateLauncherUpdate(b2.envelope, source, b2.release, '0.2.1', () => nowMs + 91 * 86_400_000),
+      (err) => err?.code === 'ERR_UPDATER_EXPIRED_KEY',
+    );
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('M0-Item7: 5-class health summary cleanly separates NOT_ACTIVE (exit 0) from EXPIRING_SOON (exit 2) and FAILED/REVOKED (exit 1)', () => {
+  const allHealthyWithOptionalInactive = summarizeFiveClassHealth({
+    localRuntime: { status: 'OK' },
+    r2Runtime: { status: 'OK', matchesLocal: true },
+    distributionPack: { status: 'OK' },
+    r2CasManifest: { status: 'OK' },
+    r2PredownloadManifest: { status: 'NOT_ACTIVE' },
+    launcherUpdate: { status: 'NOT_ACTIVE' },
+  });
+  assert.equal(allHealthyWithOptionalInactive.exitCode, 0);
+  assert.equal(allHealthyWithOptionalInactive.hardFailure, false);
+  assert.equal(allHealthyWithOptionalInactive.classes.predownloadManifest, 'NOT_ACTIVE');
+  assert.equal(allHealthyWithOptionalInactive.classes.launcherUpdateMetadata, 'NOT_ACTIVE');
+
+  const expiringPack = summarizeFiveClassHealth({
+    localRuntime: { status: 'OK' },
+    r2Runtime: { status: 'OK', matchesLocal: true },
+    distributionPack: { status: 'EXPIRING_SOON' },
+    r2CasManifest: { status: 'OK' },
+    r2PredownloadManifest: { status: 'NOT_ACTIVE' },
+    launcherUpdate: { status: 'NOT_ACTIVE' },
+  });
+  assert.equal(expiringPack.exitCode, 2);
+  assert.equal(expiringPack.needsRenewal.pack, true);
+  assert.equal(expiringPack.needsRenewal.runtime, false);
+
+  const failedPredownload = summarizeFiveClassHealth({
+    localRuntime: { status: 'OK' },
+    r2Runtime: { status: 'OK', matchesLocal: true },
+    distributionPack: { status: 'OK' },
+    r2CasManifest: { status: 'OK' },
+    r2PredownloadManifest: { status: 'HTTP_ERROR', httpStatus: 503 },
+    launcherUpdate: { status: 'NOT_ACTIVE' },
+  });
+  assert.equal(failedPredownload.exitCode, 1);
+  assert.equal(failedPredownload.hardFailure, true);
+  assert.equal(failedPredownload.classes.predownloadManifest, 'FAILED');
+
+  // Class 5 (launcherUpdateMetadata) expiring or expired MUST return exitCode 2 (not 0)
+  const expiringLauncherUpdate = summarizeFiveClassHealth({
+    localRuntime: { status: 'OK' },
+    r2Runtime: { status: 'OK', matchesLocal: true },
+    distributionPack: { status: 'OK' },
+    r2CasManifest: { status: 'OK' },
+    r2PredownloadManifest: { status: 'NOT_ACTIVE' },
+    launcherUpdate: { status: 'EXPIRING_SOON' },
+  });
+  assert.equal(expiringLauncherUpdate.exitCode, 2);
+  assert.equal(expiringLauncherUpdate.needsRenewal.launcherUpdate, true);
+
+  const expiredLauncherUpdate = summarizeFiveClassHealth({
+    localRuntime: { status: 'OK' },
+    r2Runtime: { status: 'OK', matchesLocal: true },
+    distributionPack: { status: 'OK' },
+    r2CasManifest: { status: 'OK' },
+    r2PredownloadManifest: { status: 'NOT_ACTIVE' },
+    launcherUpdate: { status: 'EXPIRED' },
+  });
+  assert.equal(expiredLauncherUpdate.exitCode, 2);
+  assert.equal(expiredLauncherUpdate.needsRenewal.launcherUpdate, true);
 });
