@@ -1,18 +1,18 @@
-# Frostveil Signed Metadata Renewal Workflow (M0 — Phase 1: Manual Dispatch Only)
+# Frostveil Signed Metadata Renewal Workflow (M0 — Step 13: 6-Hour Scheduled Automation Enabled)
 #
-# Per Scoped Owner Approval (Steps 7 & 13):
-# - Currently configured for MANUAL `workflow_dispatch` ONLY (zero automatic `schedule:` yet).
-# - Enable `schedule: - cron: '17 */6 * * *'` ONLY in Step 13 after Owner confirms
-#   the real packaged Launcher v0.2.0 Manual Smoke Test passes.
+# Per Scoped Owner Approval (Steps 7–13):
+# - Enabled `schedule: - cron: '17 */6 * * *'` after Owner confirmed real packaged
+#   Launcher v0.2.0 Manual Smoke Test passed (2026-12-08T16:37Z: pack-v1.0.12 accepted,
+#   CAS play v1.0.22: 0 applied, 7391 reused, 0 B (0 req), SKSE started).
 # - Runs in Protected Environment `metadata-renewal` (Required reviewers: OFF, Selected branches: `main` ONLY).
 # - Uses ONLY Modpack Publisher Signing Key (`frostveil-modpack-publisher-20261016`); NEVER Launcher Update Key.
 
 name: Frostveil Metadata Renewal
 
 on:
-  # Step 13 (uncomment ONLY after Owner Manual Smoke Test passes):
-  # schedule:
-  #   - cron: '17 */6 * * *'
+  schedule:
+    # Check every 6 hours at :17 (00:17, 06:17, 12:17, 18:17 UTC) to avoid :00 congestion
+    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
