@@ -1,22 +1,30 @@
 # Frostveil Scheduled Signed Metadata Renewal Workflow Template (M0)
 #
-# STATUS: TEMPLATE ONLY (Automation Configured = NO, Automation Operational = NO)
+# STATUS: TEMPLATE ONLY (Automation Configured = PENDING, Automation Operational = PENDING)
 # DO NOT copy to .github/workflows/metadata-renewal.yml and DO NOT upload
 # production signing keys until explicit Scoped Owner Approval is granted.
 #
-# Schedule Policy (Owner Approved M0 Review):
-# - Checks all 5 metadata classes every 6 hours (`0 */6 * * *`).
-# - Renews Runtime Policy & Server Pack ONLY when <= 96 hours remain (strict <= 7d TTL for Legacy Launcher v0.2.0).
-# - Renews CAS Manifest ONLY when <= 336 hours (14 days) remain (90d TTL, zero blob re-uploads).
-# - Uses BOTH GitHub Actions concurrency group AND shared R2 distributed lease (`ops/metadata-renewal.lock.json`)
-#   to prevent simultaneous Local CLI vs GitHub Actions publication races.
+# Critical GitHub Actions Prerequisites (Verified against kaktv2016/frostveil-launcher):
+# 1. DEFAULT BRANCH REQUIREMENT: GitHub `default_branch` is `main` (public repository).
+#    `on: schedule` ONLY executes workflows committed to the default branch (`main`).
+#    Promote scripts + this workflow to `main` during Owner-approved activation.
+# 2. PROTECTED ENVIRONMENT (`metadata-renewal`):
+#    - Required reviewers: OFF (MUST be unchecked so 6-hour `schedule` runs autonomously!)
+#    - Deployment branches: Selected branches -> `main` ONLY (prevents PR/feature branches from accessing secrets)
+#    - No `pull_request` or `pull_request_target` triggers (safe for public repository).
+# 3. SCHEDULE & THRESHOLDS:
+#    - Runs every 6 hours at minute :17 (`17 */6 * * *`) to avoid top-of-hour GitHub Actions queue congestion.
+#    - Renews Runtime Policy & Server Pack ONLY when <= 96 hours remain (strict <= 7d TTL for Legacy Launcher v0.2.0).
+#    - Renews CAS Manifest ONLY when <= 336 hours (14 days) remain (90d TTL, zero blob re-uploads).
+#    - Uses BOTH GitHub Actions concurrency group AND shared R2 distributed lease (`ops/metadata-renewal.lock.json`)
+#      to prevent simultaneous Local CLI vs GitHub Actions publication races.
 
 name: Frostveil Metadata Renewal
 
 on:
   schedule:
-    # Check every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
-    - cron: '0 */6 * * *'
+    # Check every 6 hours at :17 (00:17, 06:17, 12:17, 18:17 UTC) to avoid :00 congestion
+    - cron: '17 */6 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -124,3 +132,27 @@ jobs:
       - name: Final 5-class remote readback verification
         if: inputs.dry_run != 'true'
         run: node scripts/renew-metadata.mjs --check --remote-only --warn-hours 96 --cas-warn-hours 336
+
+      - name: Failure Alert & Step Summary (Zero Secrets)
+        if: failure()
+        shell: pwsh
+        env:
+          FROSTVEIL_ALERT_WEBHOOK_URL: ${{ secrets.FROSTVEIL_ALERT_WEBHOOK_URL }}
+        run: |
+          $runUrl = "$($env:GITHUB_SERVER_URL)/$($env:GITHUB_REPOSITORY)/actions/runs/$($env:GITHUB_RUN_ID)"
+          $summary = @(
+            "## Frostveil Metadata Renewal FAILED"
+            "- **Event:** $($env:GITHUB_EVENT_NAME)"
+            "- **Branch:** $($env:GITHUB_REF_NAME)"
+            "- **Run:** $runUrl"
+            '- **Action Required:** Inspect job logs, run `npm run check:metadata` locally, and verify no metadata is within <= 72h missed-run danger window.'
+          ) -join "`n"
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          if ($env:FROSTVEIL_ALERT_WEBHOOK_URL) {
+            $payload = @{ content = "[Frostveil M0 Alert] Metadata renewal workflow FAILED on $($env:GITHUB_REF_NAME) ($($env:GITHUB_EVENT_NAME)): $runUrl" } | ConvertTo-Json -Compress
+            try {
+              Invoke-RestMethod -Method Post -Uri $env:FROSTVEIL_ALERT_WEBHOOK_URL -ContentType 'application/json' -Body $payload -TimeoutSec 10 | Out-Null
+            } catch {
+              Write-Warning "Optional alert webhook delivery failed (workflow failure remains visible in GitHub Actions notifications)."
+            }
+          }

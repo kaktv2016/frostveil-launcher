@@ -24,8 +24,8 @@
 ### Phase A — Active Legacy `v0.2.0` Compatibility Policy (Implemented in Tooling, Zero `src/main/` Edits)
 1. **Strict Hard 7-Day Cap Preserved:** `runtime/steam-1170.json` and `pack-v1.0.x` strictly enforce `1..7` integer days (`METADATA_POLICY_BOUNDS.runtimeV1MaxDays = 7`, `packV1MaxDays = 7`). Any request `> 7d` fails closed immediately.
 2. **Every-6-Hour Health Check & Renewal Windows (Protected GitHub Actions Primary Model):**
-   - Check cadence: **every 6 hours** (`0 */6 * * *`) across all 5 metadata classes.
-   - **Runtime Policy & Server Pack:** renew automatically when remaining validity **`<= 96 hours`** (4 days left -> 3 days of retry headroom before expiry!).
+   - Check cadence: **every 6 hours at minute `:17`** (`17 */6 * * *`) on GitHub's default branch (`main`) to avoid top-of-hour GitHub Actions queue congestion.
+   - **Runtime Policy & Server Pack:** renew automatically when remaining validity **`<= 96 hours`** (4 days left -> 16 scheduled 6-hour attempts before expiry; missed-run danger alert at `<= 72h`).
    - **CAS Manifest (`cas/latest.json`):** renew automatically when remaining validity **`<= 336 hours`** (14 days left) with **90-day TTL**, monotonic `sequence + 1`, byte-identical inventory hash, and **strictly `0` CAS blob re-uploads** (exactly 2 R2 PUTs: manifest + pointer).
    - **Pre-Download CAS (`cas/latest-predownload.json`) & Launcher Update (`frostveil-launcher-update.json`):** checked every 6 hours; reported as **`NOT_ACTIVE`** (exit `0`) when intentionally inactive, and **`FAILED`** (exit `1`) on HTTP 5xx, signature failure, or revocation.
 
@@ -55,3 +55,15 @@
 8. **Legacy `v0.2.0` Zero-Redownload Compatibility:** Verified via real compiled `v0.2.0` `CasClient` syncing from `seq=1` to renewed 90d `seq=2` with **`blobsDownloaded === 0`, `bytesDownloaded === 0`, `httpRequests === 0`**.
 9. **Key Custody & Rotation Governance:** Governed by [SIGNING_KEY_ROTATION_PLAN.md](SIGNING_KEY_ROTATION_PLAN.md). Private keys never enter Git, ASAR, or logs.
 10. **Fail-Closed Exit Codes:** `0` = all active classes healthy (`NOT_ACTIVE` allowed for inactive optional classes); `2` = renewal window reached (`<= 96h` / `<= 336h`) or expired; `1` = tampered, revoked, pointer mismatch, or HTTP/network error.
+
+---
+
+## 4. Emergency Revocation Limitations for Legacy Launcher `v0.2.0` (Honest Boundary)
+
+Because `v0.2.0` (`66c17321`) is feature-frozen and does NOT fetch a Phase B dynamic freshness/revocation envelope, operators MUST understand both what works immediately today and what remains bounded until Phase B:
+
+| Threat Scenario | What Works Immediately on Legacy `v0.2.0` (Phase A) | Honest Hard Limitation on Legacy `v0.2.0` | Required Mitigation |
+|---|---|---|---|
+| **Compromised / Bad Modpack or Pack Release (Publisher Key Intact)** | 1. Add `releaseId`/`packVersion`/`contentFingerprint`/`manifestHash` to `docs/ops/metadata-revocations.json` -> blocks ALL automated/manual renewal immediately (including rename/sequence-bump bypass attempts).<br>2. Publish a clean compensating CAS release at `sequence + 1` (or clean Pack at patch `1.0.(x+1)`) -> all online `v0.2.0` Launchers advance cleanly and their local ledgers permanently reject rollback to the bad `sequence`/`version`. | `PRODUCTION_CAS_CONFIG.revokedReleaseIds` is statically compiled into `v0.2.0` `app.asar`. An offline/MITM attacker who captured an already-signed 90-day CAS manifest could still present it to a *brand-new* `v0.2.0` install that has never recorded the higher `sequence`. | Publish compensating `sequence + 1` immediately for online fleet; for a severe bad payload, ship an emergency `v0.2.x` patch adding the bad `releaseId` to `revokedReleaseIds` (or wait for Phase B short-lived signed revocation envelope). |
+| **Compromised Ed25519 Publisher Private Key** | 1. Disable GitHub Actions workflow + revoke R2/GitHub tokens immediately.<br>2. Add `keyId` to `docs/ops/metadata-revocations.json` -> halts all renewal scripts immediately. | `productionSource.keys[keyId].revoked` and `PRODUCTION_CAS_CONFIG.trustKeys[keyId].revoked` are statically compiled into `v0.2.0` `app.asar`. Installed `v0.2.0` clients will continue trusting signatures made by the compromised key until `2027-10-16` unless updated. | Mandatory emergency Launcher `v0.2.x` maintenance release flipping `revoked: true` on the compromised `keyId` and pinning a clean offline-generated replacement key (per [SIGNING_KEY_ROTATION_PLAN.md](SIGNING_KEY_ROTATION_PLAN.md)). |
+| **Compromised Runtime Policy (`steam-1170.json`)** | Natural worst-case exposure window is strictly capped at **`<= 7 days`** by `v0.2.0`'s hard 7-day validator cap; publishing a clean signed replacement overwrites R2 immediately. | Same static-key pin limitation if the signing key itself is compromised. | Same as above; never relax the 7-day cap on `v0.2.0` endpoints. |
