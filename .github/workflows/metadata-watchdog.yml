@@ -33,10 +33,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24.11.1'
-          cache: 'npm'
 
-      - name: Install locked dependencies (read-only)
-        run: npm ci
+      - name: Install pinned read-only verification dependency (esbuild)
+        shell: pwsh
+        run: |
+          npm install --no-save --no-package-lock esbuild@0.28.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Independent 5-class missed-run watchdog check (72h runtime/pack, 300h CAS)
         shell: pwsh
